@@ -227,6 +227,11 @@ jobs:
                       isChecked = prefs.getBoolean("adblock", true)
                       setOnCheckedChangeListener { _, on -> prefs.edit().putBoolean("adblock", on).apply() }
                   }
+                  val deskBox = CheckBox(this).apply {
+                      text = "Mode desktop (untuk WhatsApp Web dll.)"
+                      isChecked = prefs.getBoolean("desktop", false)
+                      setOnCheckedChangeListener { _, on -> prefs.edit().putBoolean("desktop", on).apply() }
+                  }
                   val favTitle = TextView(this).apply {
                       text = "Favorit (ketuk untuk buka, tahan untuk hapus)"
                       setPadding(0, pad / 2, 0, pad / 4)
@@ -255,6 +260,7 @@ jobs:
                   layout.addView(stop)
                   layout.addView(htmlBtn)
                   layout.addView(adBox)
+                  layout.addView(deskBox)
                   layout.addView(fpsTitle)
                   layout.addView(fpsSpin)
                   layout.addView(favTitle)
@@ -272,6 +278,11 @@ jobs:
 
               private fun handleIntent(i: Intent?) {
                   if (i == null) return
+                  if (i.action == "com.example.floatweb.TOGGLE_PASS") {
+                      startForegroundService(Intent(this, FloatService::class.java).setAction("PASS"))
+                      finish()
+                      return
+                  }
                   if (i.action == "com.example.floatweb.RUN_HTML") {
                       showHtmlDialog()
                       return
@@ -391,7 +402,15 @@ jobs:
                           .setIntent(Intent("com.example.floatweb.RUN_HTML").setClass(this, MainActivity::class.java))
                           .build()
                   )
-                  for (url in favs().take(maxOf(0, sm.maxShortcutCountPerActivity - 1))) {
+                  list.add(
+                      ShortcutInfo.Builder(this, "toggle_pass")
+                          .setShortLabel("Klik tembus")
+                          .setLongLabel("Klik tembus (aktif/nonaktif)")
+                          .setIcon(letterIcon("T"))
+                          .setIntent(Intent("com.example.floatweb.TOGGLE_PASS").setClass(this, MainActivity::class.java))
+                          .build()
+                  )
+                  for (url in favs().take(maxOf(0, sm.maxShortcutCountPerActivity - 2))) {
                       val label = url.removePrefix("https://").removePrefix("http://")
                           .removePrefix("www.").substringBefore("/")
                       list.add(
@@ -445,6 +464,7 @@ jobs:
           import android.view.MotionEvent
           import android.view.View
           import android.view.WindowManager
+          import android.view.inputmethod.InputMethodManager
           import android.webkit.CookieManager
           import android.webkit.URLUtil
           import android.webkit.ValueCallback
@@ -464,6 +484,7 @@ jobs:
 
               companion object {
                   var pendingCb: ValueCallback<Array<Uri>>? = null
+                  const val DESKTOP_UA = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/140.0.0.0 Safari/537.36"
               }
 
               private var wm: WindowManager? = null
@@ -475,6 +496,8 @@ jobs:
               private var shown = false
               private var locked = false
               private var minimized = false
+              private var clickThrough = false
+              private var clickBtn: TextView? = null
               private var alphaLevel = 1.0f
               private var customView: View? = null
               private var customCb: WebChromeClient.CustomViewCallback? = null
@@ -539,6 +562,10 @@ jobs:
 
               private val prefListener = SharedPreferences.OnSharedPreferenceChangeListener { _, key ->
                   if (key == "fps") applyFps()
+                  if (key == "desktop") {
+                      applyUa()
+                      web?.reload()
+                  }
               }
 
               private fun fps(): Int = prefs.getInt("fps", 0)
@@ -550,6 +577,31 @@ jobs:
                   lp.preferredRefreshRate = fps().toFloat()
                   update()
                   web?.evaluateJavascript("window.__fpsLimit=" + fps() + ";", null)
+              }
+
+              private fun applyUa() {
+                  val s = web?.settings ?: return
+                  s.userAgentString = if (prefs.getBoolean("desktop", false)) DESKTOP_UA else null
+              }
+
+              private fun setFlag(flag: Int, on: Boolean) {
+                  lp.flags = if (on) lp.flags or flag else lp.flags and flag.inv()
+              }
+
+              private fun setFocusable(on: Boolean) {
+                  if (clickThrough) return
+                  setFlag(WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE, !on)
+                  update()
+              }
+
+              private fun setClickThrough(on: Boolean) {
+                  clickThrough = on
+                  setFlag(WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE, on)
+                  if (on) setFlag(WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE, true)
+                  lp.alpha = if (on) minOf(alphaLevel, 0.8f) else alphaLevel
+                  clickBtn?.setTextColor(if (on) Color.GREEN else Color.WHITE)
+                  update()
+                  startAsForeground()
               }
 
               private fun loadTarget(url: String) {
@@ -572,6 +624,14 @@ jobs:
                       return START_NOT_STICKY
                   }
                   startAsForeground()
+                  if (intent?.action == "PASS") {
+                      if (root == null) {
+                          stopSelf()
+                      } else {
+                          setClickThrough(!clickThrough)
+                      }
+                      return START_NOT_STICKY
+                  }
                   if (intent?.action == "SHOW") {
                       if (root == null) {
                           buildWindow()
@@ -595,6 +655,7 @@ jobs:
 
               private fun showWindow() {
                   if (!shown) {
+                      setFlag(WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE, true)
                       root?.let { wm?.addView(it, lp) }
                       web?.onResume()
                       shown = true
@@ -633,6 +694,7 @@ jobs:
               private fun minimize() {
                   if (minimized || customView != null) return
                   savedNormal = intArrayOf(lp.x, lp.y, lp.width, lp.height)
+                  setFocusable(false)
                   minimized = true
                   setUi(true)
                   lp.x = prefs.getInt("bx", dp(10))
@@ -700,11 +762,17 @@ jobs:
                       Intent(this, FloatService::class.java).setAction("SHOW"),
                       PendingIntent.FLAG_IMMUTABLE
                   )
+                  val passIntent = PendingIntent.getService(
+                      this, 2,
+                      Intent(this, FloatService::class.java).setAction("PASS"),
+                      PendingIntent.FLAG_IMMUTABLE
+                  )
                   val n: Notification = Notification.Builder(this, "float")
                       .setSmallIcon(android.R.drawable.ic_menu_view)
                       .setContentTitle("Web Melayang aktif")
                       .setContentText("Ketuk untuk menampilkan jendela")
                       .setContentIntent(showIntent)
+                      .addAction(android.R.drawable.ic_menu_view, if (clickThrough) "Matikan klik tembus" else "Klik tembus", passIntent)
                       .addAction(android.R.drawable.ic_menu_close_clear_cancel, "Hentikan", stopIntent)
                       .build()
                   if (Build.VERSION.SDK_INT >= 34) {
@@ -722,7 +790,8 @@ jobs:
                       maxOf(dp(240), prefs.getInt("w", dp(300))),
                       maxOf(dp(160), prefs.getInt("h", dp(420))),
                       WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY,
-                      WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL or WindowManager.LayoutParams.FLAG_HARDWARE_ACCELERATED,
+                      WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL or WindowManager.LayoutParams.FLAG_HARDWARE_ACCELERATED or
+                          WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or WindowManager.LayoutParams.FLAG_WATCH_OUTSIDE_TOUCH,
                       PixelFormat.TRANSLUCENT
                   ).apply {
                       gravity = Gravity.TOP or Gravity.START
@@ -730,14 +799,40 @@ jobs:
                       y = prefs.getInt("y", dp(80))
                       alpha = alphaLevel
                       preferredRefreshRate = fps().toFloat()
+                      softInputMode = WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE
                   }
 
                   val r = FrameLayout(this).apply { setBackgroundColor(Color.WHITE) }
+                  var needIme = false
                   val w = WebView(this).apply {
                       settings.javaScriptEnabled = true
                       settings.domStorageEnabled = true
                       settings.mediaPlaybackRequiresUserGesture = false
+                      settings.useWideViewPort = true
+                      settings.loadWithOverviewMode = true
+                      settings.setSupportZoom(true)
+                      settings.builtInZoomControls = true
+                      settings.displayZoomControls = false
+                      if (prefs.getBoolean("desktop", false)) settings.userAgentString = DESKTOP_UA
+                      CookieManager.getInstance().setAcceptCookie(true)
+                      CookieManager.getInstance().setAcceptThirdPartyCookies(this, true)
                       setLayerType(View.LAYER_TYPE_HARDWARE, null)
+                      setOnTouchListener { v, e ->
+                          if (!clickThrough) {
+                              if (e.action == MotionEvent.ACTION_DOWN && (lp.flags and WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE) != 0) {
+                                  setFocusable(true)
+                                  needIme = true
+                              }
+                              if (e.action == MotionEvent.ACTION_UP && needIme) {
+                                  needIme = false
+                                  v.postDelayed({
+                                      val imm = this@FloatService.getSystemService(Context.INPUT_METHOD_SERVICE) as InputMethodManager
+                                      imm.showSoftInput(v, InputMethodManager.SHOW_IMPLICIT)
+                                  }, 300)
+                              }
+                          }
+                          false
+                      }
                       webViewClient = object : WebViewClient() {
                           override fun shouldInterceptRequest(view: WebView?, request: WebResourceRequest?): WebResourceResponse? {
                               if (request != null && !request.isForMainFrame && prefs.getBoolean("adblock", true)) {
@@ -812,6 +907,10 @@ jobs:
                       }
                   }
                   r.addView(w, FrameLayout.LayoutParams(-1, -1).apply { topMargin = dp(40) })
+                  r.setOnTouchListener { _, e ->
+                      if (e.action == MotionEvent.ACTION_OUTSIDE) setFocusable(false)
+                      false
+                  }
 
                   fun btn(t: String, action: () -> Unit) = TextView(this).apply {
                       text = t
@@ -835,6 +934,8 @@ jobs:
                       lockBtn.text = if (locked) "\uD83D\uDD12" else "\uD83D\uDD13"
                   }
 
+                  val passBtn = btn("\uD83D\uDC46") { setClickThrough(!clickThrough) }
+                  clickBtn = passBtn
                   val alphaBtn = btn("\u25D0") {
                       alphaLevel = when {
                           alphaLevel > 0.9f -> 0.8f
@@ -855,6 +956,7 @@ jobs:
                   b.addView(btn("\u25B6") { if (w.canGoForward()) w.goForward() }, LinearLayout.LayoutParams(-2, -1))
                   b.addView(btn("\u27F3") { w.reload() }, LinearLayout.LayoutParams(-2, -1))
                   b.addView(title, LinearLayout.LayoutParams(0, -1, 1f))
+                  b.addView(passBtn, LinearLayout.LayoutParams(-2, -1))
                   b.addView(alphaBtn, LinearLayout.LayoutParams(-2, -1))
                   b.addView(lockBtn, LinearLayout.LayoutParams(-2, -1))
                   b.addView(btn("\u2212") { minimize() }, LinearLayout.LayoutParams(-2, -1))
