@@ -271,6 +271,23 @@ jobs:
               private lateinit var prefs: SharedPreferences
               private lateinit var input: EditText
               private lateinit var favBox: LinearLayout
+              private lateinit var homeView: View
+              private lateinit var settingsView: View
+              private var inSettings = false
+
+              private fun showHome() {
+                  inSettings = false
+                  setContentView(homeView)
+              }
+
+              private fun showSettings() {
+                  inSettings = true
+                  setContentView(settingsView)
+              }
+
+              override fun onBackPressed() {
+                  if (inSettings) showHome() else super.onBackPressed()
+              }
 
               override fun onCreate(savedInstanceState: Bundle?) {
                   super.onCreate(savedInstanceState)
@@ -414,29 +431,55 @@ jobs:
                   layout.addView(input)
                   layout.addView(start)
                   layout.addView(save)
-                  layout.addView(stop)
-                  layout.addView(htmlBtn)
-                  layout.addView(waBtn)
-                  layout.addView(waLabel)
-                  layout.addView(waGroup)
-                  layout.addView(waBubbleBox)
-                  layout.addView(lowBox)
-                  layout.addView(adBox)
-                  layout.addView(deskBox)
-                  layout.addView(fpsTitle)
-                  layout.addView(fpsSpin)
-                  layout.addView(scaleTitle)
-                  layout.addView(scaleSpin)
                   layout.addView(favTitle)
                   layout.addView(favBox)
                   layout.setBackgroundColor(paper)
                   styleTree(layout)
                   addHeader(layout)
-                  window.statusBarColor = ink
-                  setContentView(ScrollView(this).apply {
+
+                  val back = Button(this).apply { text = "\u2190 Kembali" }
+                  back.setOnClickListener { showHome() }
+                  val sl = LinearLayout(this).apply {
+                      orientation = LinearLayout.VERTICAL
+                      setPadding(pad, pad, pad, pad)
+                  }
+                  for (v in listOf<View>(back, stop, htmlBtn, waBtn, waLabel, waGroup, waBubbleBox, lowBox, adBox, deskBox, fpsTitle, fpsSpin, scaleTitle, scaleSpin)) sl.addView(v)
+                  for (v in shapeViews()) sl.addView(v)
+                  sl.setBackgroundColor(paper)
+                  styleTree(sl)
+                  sl.addView(TextView(this).apply {
+                      text = "SETTING"
+                      textSize = 24f
+                      typeface = serifBold
+                      setTextColor(ink)
+                      gravity = Gravity.CENTER
+                      letterSpacing = 0.1f
+                  }, 1)
+                  sl.addView(rule(), 2)
+                  settingsView = ScrollView(this).apply {
                       setBackgroundColor(paper)
-                      addView(layout)
-                  })
+                      addView(sl)
+                  }
+
+                  val gear = TextView(this).apply {
+                      text = "\u2699\uFE0E"
+                      textSize = 26f
+                      setTextColor(ink)
+                      gravity = Gravity.CENTER
+                      setOnClickListener { showSettings() }
+                  }
+                  homeView = android.widget.FrameLayout(this).apply {
+                      setBackgroundColor(paper)
+                      addView(ScrollView(context).apply {
+                          setBackgroundColor(paper)
+                          addView(layout)
+                      })
+                      addView(gear, android.widget.FrameLayout.LayoutParams(dp(44), dp(44), Gravity.TOP or Gravity.END).apply {
+                          setMargins(0, dp(6), dp(6), 0)
+                      })
+                  }
+                  window.statusBarColor = ink
+                  showHome()
                   refreshFavs()
                   if (savedInstanceState == null) handleIntent(intent)
               }
@@ -485,6 +528,33 @@ jobs:
                   if (Settings.canDrawOverlays(this)) finish()
               }
 
+              private fun shapeViews(): List<View> {
+                  val label = TextView(this).apply {
+                      text = "Bentuk jendela mengambang:"
+                      setPadding(0, dp(8), 0, 0)
+                  }
+                  val names = listOf("square" to "Persegi", "round" to "Sudut membulat", "ticket" to "Tiket (takik vintage)")
+                  val group = RadioGroup(this)
+                  val ids = HashMap<Int, String>()
+                  val cur = prefs.getString("shape", "square")
+                  for ((key, name) in names) {
+                      val rb = RadioButton(this).apply {
+                          text = name
+                          id = View.generateViewId()
+                          typeface = serif
+                          setTextColor(ink)
+                          buttonTintList = ColorStateList.valueOf(ink)
+                      }
+                      ids[rb.id] = key
+                      group.addView(rb)
+                      if (key == cur) group.check(rb.id)
+                  }
+                  group.setOnCheckedChangeListener { _, checkedId ->
+                      prefs.edit().putString("shape", ids[checkedId] ?: "square").apply()
+                  }
+                  return listOf(label, group)
+              }
+
               private fun listenerEnabled(): Boolean {
                   val s = Settings.Secure.getString(contentResolver, "enabled_notification_listeners") ?: return false
                   return s.contains(packageName)
@@ -509,6 +579,8 @@ jobs:
                   for (url in favs()) {
                       val b = Button(this).apply {
                           isAllCaps = false
+                          gravity = Gravity.CENTER_VERTICAL or Gravity.START
+                          compoundDrawablePadding = dp(10)
                           vintageBtn(this)
                           text = url.removePrefix("https://").removePrefix("http://")
                           setOnClickListener {
@@ -521,6 +593,13 @@ jobs:
                               prefs.edit().putString("favs", list.joinToString("\n")).apply()
                               refreshFavs()
                               true
+                          }
+                      }
+                      FavIcons.load(this, url) { bm ->
+                          if (bm != null) {
+                              val d = android.graphics.drawable.BitmapDrawable(resources, bm)
+                              d.setBounds(0, 0, dp(24), dp(24))
+                              b.setCompoundDrawablesRelative(d, null, null, null)
                           }
                       }
                       favBox.addView(b)
@@ -685,6 +764,8 @@ jobs:
               private var minimized = false
               private var clickThrough = false
               private var clickBtn: TextView? = null
+              private var favPanel: android.widget.ScrollView? = null
+              private var favListBox: LinearLayout? = null
               private var alphaLevel = 1.0f
               private var waMode = false
               private var pendingChat: String? = null
@@ -862,6 +943,7 @@ jobs:
               private val prefListener = SharedPreferences.OnSharedPreferenceChangeListener { _, key ->
                   if (key == "fps") applyFps()
                   if (key == "refw") applyScale()
+                  if (key == "shape") applyShape()
                   if (key == "wastyle" && waMode) web?.reload()
                   if (key == "desktop") {
                       applyUa()
@@ -946,6 +1028,13 @@ jobs:
                   return scaleScript.replace("__W__", w.toString()).replace("__S__", s.toString())
               }
 
+              private fun applyShape() {
+                  val s = prefs.getString("shape", "square") ?: "square"
+                  (root as? ShapeFrame)?.shape = s
+                  val pad = if (s == "square") 0 else dp(8)
+                  bar?.setPadding(pad, 0, pad, 0)
+              }
+
               private fun applyScale() {
                   web?.evaluateJavascript(scaleJs(), null)
               }
@@ -974,6 +1063,48 @@ jobs:
               }
 
               private fun dp(v: Int) = (v * resources.displayMetrics.density).toInt()
+
+              private fun toggleFavPanel() {
+                  val p = favPanel ?: return
+                  if (p.visibility == View.VISIBLE) {
+                      p.visibility = View.GONE
+                      return
+                  }
+                  val box = favListBox ?: return
+                  box.removeAllViews()
+                  val list = (prefs.getString("favs", "") ?: "").split("\n").filter { it.isNotBlank() }
+                  if (list.isEmpty()) {
+                      box.addView(TextView(this).apply {
+                          text = "Belum ada favorit. Simpan dari beranda."
+                          setTextColor(Color.parseColor("#3E2723"))
+                          setPadding(dp(14), dp(14), dp(14), dp(14))
+                      })
+                  }
+                  for (url in list) {
+                      val row = TextView(this).apply {
+                          text = FavIcons.host(url)
+                          textSize = 15f
+                          setTextColor(Color.parseColor("#3E2723"))
+                          gravity = Gravity.CENTER_VERTICAL
+                          compoundDrawablePadding = dp(12)
+                          setPadding(dp(14), dp(10), dp(14), dp(10))
+                          setOnClickListener {
+                              p.visibility = View.GONE
+                              prefs.edit().putString("last", url).apply()
+                              loadTarget(url)
+                          }
+                      }
+                      FavIcons.load(this, url) { bm ->
+                          if (bm != null) {
+                              val d = android.graphics.drawable.BitmapDrawable(resources, bm)
+                              d.setBounds(0, 0, dp(24), dp(24))
+                              row.setCompoundDrawablesRelative(d, null, null, null)
+                          }
+                      }
+                      box.addView(row)
+                  }
+                  p.visibility = View.VISIBLE
+              }
 
               override fun onBind(intent: Intent?): IBinder? = null
 
@@ -1049,6 +1180,7 @@ jobs:
               }
 
               private fun setUi(mini: Boolean) {
+                  if (mini) favPanel?.visibility = View.GONE
                   web?.visibility = if (mini) View.INVISIBLE else View.VISIBLE
                   bar?.visibility = if (mini) View.GONE else View.VISIBLE
                   handle?.visibility = if (mini) View.GONE else View.VISIBLE
@@ -1175,7 +1307,7 @@ jobs:
                       softInputMode = WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE
                   }
 
-                  val r = FrameLayout(this).apply { setBackgroundColor(Color.WHITE) }
+                  val r = ShapeFrame(this).apply { setBackgroundColor(Color.WHITE) }
                   var needIme = false
                   val w = WebView(this).apply {
                       settings.javaScriptEnabled = true
@@ -1301,7 +1433,7 @@ jobs:
                       setTextColor(Color.WHITE)
                       textSize = 15f
                       gravity = Gravity.CENTER
-                      setPadding(dp(6), 0, dp(6), 0)
+                      setPadding(dp(4), 0, dp(4), 0)
                       setOnClickListener { action() }
                   }
 
@@ -1352,6 +1484,7 @@ jobs:
                   b.addView(btn("\u25B6") { if (w.canGoForward()) w.goForward() }, LinearLayout.LayoutParams(-2, -1))
                   b.addView(btn("\u27F3") { w.reload() }, LinearLayout.LayoutParams(-2, -1))
                   b.addView(title, LinearLayout.LayoutParams(0, -1, 1f))
+                  b.addView(btn("\u2605") { toggleFavPanel() }, LinearLayout.LayoutParams(-2, -1))
                   b.addView(kbBtn, LinearLayout.LayoutParams(-2, -1))
                   b.addView(passBtn, LinearLayout.LayoutParams(-2, -1))
                   b.addView(alphaBtn, LinearLayout.LayoutParams(-2, -1))
@@ -1372,6 +1505,18 @@ jobs:
                       setBackgroundColor(Color.parseColor("#263238"))
                   }
                   r.addView(hd, FrameLayout.LayoutParams(-1, dp(22), Gravity.BOTTOM))
+                  val fp = android.widget.ScrollView(this).apply {
+                      setBackgroundColor(Color.parseColor("#F3E7CB"))
+                      visibility = View.GONE
+                  }
+                  val fl = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+                  fp.addView(fl)
+                  r.addView(fp, FrameLayout.LayoutParams(-1, -1).apply {
+                      topMargin = dp(40)
+                      bottomMargin = dp(22)
+                  })
+                  favPanel = fp
+                  favListBox = fl
 
                   val bb = TextView(this).apply {
                       text = "\uD83C\uDF10"
@@ -1451,6 +1596,7 @@ jobs:
                   prefs.registerOnSharedPreferenceChangeListener(prefListener)
                   wm?.addView(r, lp)
                   root = r
+                  applyShape()
                   web = w
                   shown = true
               }
@@ -1730,6 +1876,132 @@ jobs:
               }
           }
           EOF_FILE_8
+          cat > app/src/main/java/com/example/floatweb/ShapeFrame.kt <<'EOF_FILE_9'
+          package com.example.floatweb
+
+          import android.content.Context
+          import android.graphics.Canvas
+          import android.graphics.Path
+          import android.graphics.RectF
+          import android.widget.FrameLayout
+
+          // Kontainer jendela mengambang yang memotong isinya mengikuti bentuk:
+          // "square" (persegi), "round" (sudut membulat), "ticket" (membulat + takik di garis toolbar)
+          class ShapeFrame(c: Context) : FrameLayout(c) {
+
+              var shape: String = "square"
+                  set(v) {
+                      field = v
+                      rebuild()
+                      invalidate()
+                  }
+
+              private val path = Path()
+              private val d = c.resources.displayMetrics.density
+
+              override fun onSizeChanged(w: Int, h: Int, ow: Int, oh: Int) {
+                  super.onSizeChanged(w, h, ow, oh)
+                  rebuild()
+              }
+
+              private fun rebuild() {
+                  path.reset()
+                  if (shape == "square" || width == 0 || height == 0) return
+                  val w = width.toFloat()
+                  val h = height.toFloat()
+                  val r = 18f * d
+                  path.addRoundRect(RectF(0f, 0f, w, h), r, r, Path.Direction.CW)
+                  if (shape == "ticket") {
+                      val n = 8f * d
+                      val y = 40f * d
+                      val hole = Path()
+                      hole.addCircle(0f, y, n, Path.Direction.CW)
+                      hole.addCircle(w, y, n, Path.Direction.CW)
+                      path.op(hole, Path.Op.DIFFERENCE)
+                  }
+              }
+
+              override fun draw(canvas: Canvas) {
+                  if (shape == "square" || path.isEmpty) {
+                      super.draw(canvas)
+                      return
+                  }
+                  val s = canvas.save()
+                  canvas.clipPath(path)
+                  super.draw(canvas)
+                  canvas.restoreToCount(s)
+              }
+          }
+          EOF_FILE_9
+          cat > app/src/main/java/com/example/floatweb/FavIcons.kt <<'EOF_FILE_10'
+          package com.example.floatweb
+
+          import android.content.Context
+          import android.graphics.Bitmap
+          import android.graphics.BitmapFactory
+          import android.net.Uri
+          import java.io.File
+          import java.net.HttpURLConnection
+          import java.net.URL
+          import java.util.concurrent.ConcurrentHashMap
+
+          // Ikon situs favorit: diunduh sekali dari layanan favicon web, disimpan di filesDir/favicons.
+          object FavIcons {
+              private val mem = ConcurrentHashMap<String, Bitmap>()
+
+              fun host(url: String): String {
+                  val h = Uri.parse(url).host ?: url.removePrefix("https://").removePrefix("http://").substringBefore("/")
+                  return h.removePrefix("www.")
+              }
+
+              private fun file(c: Context, h: String): File {
+                  val dir = File(c.filesDir, "favicons")
+                  dir.mkdirs()
+                  return File(dir, h.replace(Regex("[^A-Za-z0-9.-]"), "_") + ".png")
+              }
+
+              fun cached(c: Context, url: String): Bitmap? {
+                  val h = host(url)
+                  mem[h]?.let { return it }
+                  val f = file(c, h)
+                  if (!f.exists()) return null
+                  val b = BitmapFactory.decodeFile(f.path) ?: return null
+                  mem[h] = b
+                  return b
+              }
+
+              fun load(c: Context, url: String, done: (Bitmap?) -> Unit) {
+                  cached(c, url)?.let {
+                      done(it)
+                      return
+                  }
+                  val app = c.applicationContext
+                  val h = host(url)
+                  if (h.isEmpty()) {
+                      done(null)
+                      return
+                  }
+                  val main = android.os.Handler(android.os.Looper.getMainLooper())
+                  Thread {
+                      var bmp: Bitmap? = null
+                      try {
+                          val conn = URL("https://www.google.com/s2/favicons?sz=64&domain=" + Uri.encode(h)).openConnection() as HttpURLConnection
+                          conn.connectTimeout = 8000
+                          conn.readTimeout = 8000
+                          if (conn.responseCode == 200) {
+                              val bytes = conn.inputStream.use { it.readBytes() }
+                              bmp = BitmapFactory.decodeByteArray(bytes, 0, bytes.size)
+                              if (bmp != null) file(app, h).writeBytes(bytes)
+                          }
+                          conn.disconnect()
+                      } catch (e: Exception) {
+                      }
+                      bmp?.let { mem[h] = it }
+                      main.post { done(bmp) }
+                  }.start()
+              }
+          }
+          EOF_FILE_10
       - uses: gradle/actions/setup-gradle@v4
         with:
           gradle-version: 8.7
