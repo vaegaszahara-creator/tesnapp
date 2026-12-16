@@ -136,6 +136,15 @@ jobs:
                           android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE"
                           android:value="floating_browser" />
                   </service>
+              <service
+                  android:name=".WaNotifService"
+                  android:exported="true"
+                  android:label="Web Melayang - Bubble WhatsApp"
+                  android:permission="android.permission.BIND_NOTIFICATION_LISTENER_SERVICE">
+                  <intent-filter>
+                      <action android:name="android.service.notification.NotificationListenerService" />
+                  </intent-filter>
+              </service>
               </application>
           </manifest>
           EOF_FILE_4
@@ -202,6 +211,21 @@ jobs:
                   val save = Button(this).apply { text = "Simpan ke favorit" }
                   val stop = Button(this).apply { text = "Hentikan" }
                   val htmlBtn = Button(this).apply { text = "Jalankan HTML" }
+                  val waBtn = Button(this).apply { text = "Buka WhatsApp Web" }
+                  val waBubbleBox = CheckBox(this).apply {
+                      text = "Bubble pesan WhatsApp (ringan, lewat notifikasi)"
+                      isChecked = prefs.getBoolean("wabubble", false)
+                      setOnCheckedChangeListener { _, on ->
+                          prefs.edit().putBoolean("wabubble", on).apply()
+                          if (on) askWaAccess()
+                      }
+                  }
+                  val lowBox = CheckBox(this).apply {
+                      text = "Hemat RAM: tutup WhatsApp Web saat jendela ditutup (X)"
+                      isChecked = prefs.getBoolean("lowmem", true)
+                      setOnCheckedChangeListener { _, on -> prefs.edit().putBoolean("lowmem", on).apply() }
+                  }
+                  waBtn.setOnClickListener { launch("https://web.whatsapp.com/") }
                   val fpsTitle = TextView(this).apply {
                       text = "Pengaturan: batas FPS"
                       setPadding(0, pad / 2, 0, 0)
@@ -232,6 +256,26 @@ jobs:
                       isChecked = prefs.getBoolean("desktop", false)
                       setOnCheckedChangeListener { _, on -> prefs.edit().putBoolean("desktop", on).apply() }
                   }
+                  val scaleTitle = TextView(this).apply {
+                      text = "Skala web mengikuti ukuran jendela"
+                      setPadding(0, pad / 2, 0, 0)
+                  }
+                  val scaleVals = intArrayOf(0, 360, 480, 640, 800, 1024)
+                  val scaleSpin = Spinner(this).apply {
+                      adapter = ArrayAdapter(
+                          this@MainActivity,
+                          android.R.layout.simple_spinner_dropdown_item,
+                          listOf("Mati (tata letak ikut jendela)", "Lebar 360 (tampilan HP)", "Lebar 480", "Lebar 640", "Lebar 800", "Lebar 1024 (tampilan desktop)")
+                      )
+                      setSelection(maxOf(0, scaleVals.indexOf(prefs.getInt("refw", 360))))
+                      onItemSelectedListener = object : AdapterView.OnItemSelectedListener {
+                          override fun onItemSelected(p: AdapterView<*>?, v: android.view.View?, pos: Int, id: Long) {
+                              prefs.edit().putInt("refw", scaleVals[pos]).apply()
+                          }
+
+                          override fun onNothingSelected(p: AdapterView<*>?) {}
+                      }
+                  }
                   val favTitle = TextView(this).apply {
                       text = "Favorit (ketuk untuk buka, tahan untuk hapus)"
                       setPadding(0, pad / 2, 0, pad / 4)
@@ -259,10 +303,15 @@ jobs:
                   layout.addView(save)
                   layout.addView(stop)
                   layout.addView(htmlBtn)
+                  layout.addView(waBtn)
+                  layout.addView(waBubbleBox)
+                  layout.addView(lowBox)
                   layout.addView(adBox)
                   layout.addView(deskBox)
                   layout.addView(fpsTitle)
                   layout.addView(fpsSpin)
+                  layout.addView(scaleTitle)
+                  layout.addView(scaleSpin)
                   layout.addView(favTitle)
                   layout.addView(favBox)
                   setContentView(ScrollView(this).apply { addView(layout) })
@@ -312,6 +361,21 @@ jobs:
                   input.setText(url)
                   launch(url)
                   if (Settings.canDrawOverlays(this)) finish()
+              }
+
+              private fun listenerEnabled(): Boolean {
+                  val s = Settings.Secure.getString(contentResolver, "enabled_notification_listeners") ?: return false
+                  return s.contains(packageName)
+              }
+
+              private fun askWaAccess() {
+                  if (!Settings.canDrawOverlays(this)) {
+                      Toast.makeText(this, "Aktifkan izin 'Tampilkan di atas aplikasi lain' dulu", Toast.LENGTH_LONG).show()
+                      startActivity(Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION, Uri.parse("package:" + packageName)))
+                  } else if (!listenerEnabled()) {
+                      Toast.makeText(this, "Aktifkan 'Web Melayang' di Akses notifikasi", Toast.LENGTH_LONG).show()
+                      startActivity(Intent(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS))
+                  }
               }
 
               private fun favs(): List<String> =
@@ -499,6 +563,8 @@ jobs:
               private var clickThrough = false
               private var clickBtn: TextView? = null
               private var alphaLevel = 1.0f
+              private var waMode = false
+              private var pendingChat: String? = null
               private var customView: View? = null
               private var customCb: WebChromeClient.CustomViewCallback? = null
               private var savedFull = IntArray(4)
@@ -560,8 +626,117 @@ jobs:
                   })();
               """
 
+              // Tata letak satu kolom WhatsApp Web + buka chat dari bubble (tanpa library tambahan)
+              private val waScript = """
+              (function(){
+              if (window.__wal) return;
+              window.__wal = 1;
+              var st = document.createElement('style');
+              st.textContent =
+              'html,body,#app{min-width:0!important;max-width:none!important;width:100%!important;overflow-x:hidden!important}' +
+              '.wal-w{min-width:0!important;max-width:none!important;width:100%!important}' +
+              '.wal-fw{min-width:0!important;max-width:none!important;width:100%!important;flex:1 1 100%!important}' +
+              '.wal-hide{display:none!important}';
+              (document.head || document.documentElement).appendChild(st);
+              var rowEl = null, timer = 0;
+
+              function findRow(a){
+              var n = a.parentElement;
+              while (n && n !== document.body) {
+                var cs = getComputedStyle(n);
+                if (cs.display === 'flex' && cs.flexDirection === 'row' && n.children.length >= 2) {
+                  for (var i = 0; i < n.children.length; i++) {
+                    if (!n.children[i].contains(a)) {
+                      if (n.getBoundingClientRect().width >= window.innerWidth * 0.9) return n;
+                      break;
+                    }
+                  }
+                }
+                n = n.parentElement;
+              }
+              return null;
+              }
+
+              function layout(){
+              var ps = document.getElementById('pane-side');
+              var main = document.getElementById('main');
+              if (!rowEl || !document.documentElement.contains(rowEl)) {
+                var a = ps || main;
+                if (!a) return;
+                rowEl = findRow(a);
+                if (!rowEl) return;
+                var p = rowEl;
+                while (p && p !== document.body) { p.classList.add('wal-w'); p = p.parentElement; }
+              }
+              var chat = !!main;
+              document.documentElement.classList.toggle('wal-chat', chat);
+              var kids = rowEl.children, any = false, i, c, show;
+              for (i = 0; i < kids.length; i++) {
+                c = kids[i];
+                show = chat ? !!(main && c.contains(main)) : !!(ps && c.contains(ps));
+                if (show) any = true;
+                c.classList.toggle('wal-hide', !show);
+                c.classList.toggle('wal-fw', show);
+              }
+              if (!any) {
+                for (i = 0; i < kids.length; i++) kids[i].classList.remove('wal-hide', 'wal-fw');
+              }
+              }
+
+              function sched(){
+              if (timer) return;
+              timer = setTimeout(function(){ timer = 0; try { layout(); } catch (e) {} }, 150);
+              }
+
+              window.__walBack = function(){
+              if (!document.getElementById('main')) return false;
+              var o = {key:'Escape', code:'Escape', keyCode:27, which:27, bubbles:true, cancelable:true};
+              var t = document.activeElement || document;
+              t.dispatchEvent(new KeyboardEvent('keydown', o));
+              t.dispatchEvent(new KeyboardEvent('keyup', o));
+              return true;
+              };
+
+              window.__walOpen = function(name){
+              var n = 0;
+              var t = setInterval(function(){
+                n++;
+                if (n > 60) { clearInterval(t); return; }
+                var spans = document.querySelectorAll('#pane-side span[title]');
+                for (var i = 0; i < spans.length; i++) {
+                  if (spans[i].getAttribute('title') === name) {
+                    clearInterval(t);
+                    var up = spans[i];
+                    for (var k = 0; k < 10 && up.parentElement; k++) {
+                      up = up.parentElement;
+                      var r = up.getAttribute('role');
+                      if (r === 'listitem' || r === 'row' || r === 'gridcell' || r === 'button') break;
+                    }
+                    ['mousedown', 'mouseup', 'click'].forEach(function(ev){
+                      up.dispatchEvent(new MouseEvent(ev, {bubbles:true, cancelable:true, view:window}));
+                    });
+                    return;
+                  }
+                }
+              }, 500);
+              };
+
+              function boot(){
+              if (!document.body) { setTimeout(boot, 100); return; }
+              new MutationObserver(sched).observe(document.body, {childList:true, subtree:true});
+              sched();
+              }
+              boot();
+              })();
+              """
+
+              private fun openChatJs(name: String) {
+                  web?.evaluateJavascript("window.__walOpen&&window.__walOpen(" + org.json.JSONObject.quote(name) + ")", null)
+              }
+
               private val prefListener = SharedPreferences.OnSharedPreferenceChangeListener { _, key ->
                   if (key == "fps") applyFps()
+                  if (key == "refw") applyScale()
                   if (key == "desktop") {
                       applyUa()
                       web?.reload()
@@ -570,7 +745,9 @@ jobs:
 
               private fun fps(): Int = prefs.getInt("fps", 0)
 
-              private fun fpsJs(): String = fpsScript.replace("__FPS__", fps().toString())
+              private fun fpsJs(): String =
+                  if (waMode) waScript + scaleJs()
+                  else fpsScript.replace("__FPS__", fps().toString()) + scaleJs()
 
               private fun applyFps() {
                   if (!::lp.isInitialized) return
@@ -581,7 +758,7 @@ jobs:
 
               private fun applyUa() {
                   val s = web?.settings ?: return
-                  s.userAgentString = if (prefs.getBoolean("desktop", false)) DESKTOP_UA else null
+                  s.userAgentString = if (waMode || prefs.getBoolean("desktop", false)) DESKTOP_UA else null
               }
 
               private fun setFlag(flag: Int, on: Boolean) {
@@ -604,7 +781,55 @@ jobs:
                   startAsForeground()
               }
 
+              private val scaleScript = """
+                  (function(w, s){
+                    var m = document.querySelector('meta[name=viewport]');
+                    if (!m) {
+                      if (!w) return;
+                      m = document.createElement('meta');
+                      m.name = 'viewport';
+                      m.setAttribute('data-orig', '');
+                      (document.head || document.documentElement).appendChild(m);
+                    }
+                    if (m.getAttribute('data-orig') === null) m.setAttribute('data-orig', m.getAttribute('content') || '');
+                    m.setAttribute('content', w ? ('width=' + w + ',initial-scale=' + s + ',minimum-scale=0.1,maximum-scale=10') : m.getAttribute('data-orig'));
+                  })(__W__, __S__);
+              """
+
+              private var lastScaleMs = 0L
+
+              private fun scaleJs(): String {
+                  var w = prefs.getInt("refw", 360)
+                  if (waMode && (w <= 0 || w > 480)) w = 360
+                  val pxW = when {
+                      !::lp.isInitialized -> dp(300)
+                      minimized -> savedNormal[2]
+                      lp.width > 0 -> lp.width
+                      else -> resources.displayMetrics.widthPixels
+                  }
+                  val vw = pxW / resources.displayMetrics.density
+                  val s = if (w > 0) Math.round(vw / w * 1000) / 1000f else 1f
+                  return scaleScript.replace("__W__", w.toString()).replace("__S__", s.toString())
+              }
+
+              private fun applyScale() {
+                  web?.evaluateJavascript(scaleJs(), null)
+              }
+
+              private fun scaleTick() {
+                  val now = android.os.SystemClock.uptimeMillis()
+                  if (now - lastScaleMs > 250) {
+                      lastScaleMs = now
+                      applyScale()
+                  }
+              }
+
               private fun loadTarget(url: String) {
+                  val wa = url.contains("web.whatsapp.com")
+                  if (wa != waMode) {
+                      waMode = wa
+                      applyUa()
+                  }
                   if (url == "local:html") {
                       val f = java.io.File(cacheDir, "page.html")
                       val html = if (f.exists()) f.readText() else "<p>HTML tidak ditemukan</p>"
@@ -643,13 +868,19 @@ jobs:
                       return START_NOT_STICKY
                   }
                   val url = intent?.getStringExtra("url") ?: "https://www.google.com"
+                  val chat = intent?.getStringExtra("chat")
                   if (root == null) {
                       buildWindow()
                   } else {
                       showWindow()
                       expand()
                   }
-                  loadTarget(url)
+                  if (chat != null && waMode && (web?.url ?: "").contains("web.whatsapp.com")) {
+                      openChatJs(chat)
+                  } else {
+                      pendingChat = chat
+                      loadTarget(url)
+                  }
                   return START_NOT_STICKY
               }
 
@@ -697,6 +928,10 @@ jobs:
                   setFocusable(false)
                   minimized = true
                   setUi(true)
+                  if (waMode) {
+                      web?.onPause()
+                      web?.pauseTimers()
+                  }
                   lp.x = prefs.getInt("bx", dp(10))
                   lp.y = prefs.getInt("by", dp(200))
                   lp.width = dp(56)
@@ -708,6 +943,10 @@ jobs:
                   if (!minimized) return
                   minimized = false
                   setUi(false)
+                  if (waMode) {
+                      web?.resumeTimers()
+                      web?.onResume()
+                  }
                   lp.x = savedNormal[0]
                   lp.y = savedNormal[1]
                   lp.width = savedNormal[2]
@@ -835,7 +1074,7 @@ jobs:
                       }
                       webViewClient = object : WebViewClient() {
                           override fun shouldInterceptRequest(view: WebView?, request: WebResourceRequest?): WebResourceResponse? {
-                              if (request != null && !request.isForMainFrame && prefs.getBoolean("adblock", true)) {
+                              if (request != null && !waMode && !request.isForMainFrame && prefs.getBoolean("adblock", true)) {
                                   val host = request.url.host ?: return null
                                   if (adHosts.any { host == it || host.endsWith("." + it) }) {
                                       return WebResourceResponse("text/plain", "utf-8", ByteArrayInputStream(ByteArray(0)))
@@ -850,7 +1089,13 @@ jobs:
 
                           override fun onPageFinished(view: WebView?, url: String?) {
                               view?.evaluateJavascript(fpsJs(), null)
-                              if (prefs.getBoolean("adblock", true)) {
+                              pendingChat?.let { c ->
+                                  if (waMode) {
+                                      pendingChat = null
+                                      openChatJs(c)
+                                  }
+                              }
+                              if (!waMode && prefs.getBoolean("adblock", true)) {
                                   view?.evaluateJavascript(adScript, null)
                               }
                           }
@@ -952,7 +1197,10 @@ jobs:
                       setBackgroundColor(Color.parseColor("#263238"))
                       gravity = Gravity.CENTER_VERTICAL
                   }
-                  b.addView(btn("\u25C0") { if (w.canGoBack()) w.goBack() }, LinearLayout.LayoutParams(-2, -1))
+                  b.addView(btn("\u25C0") {
+                      if (waMode) w.evaluateJavascript("window.__walBack&&window.__walBack()", null)
+                      else if (w.canGoBack()) w.goBack()
+                  }, LinearLayout.LayoutParams(-2, -1))
                   b.addView(btn("\u25B6") { if (w.canGoForward()) w.goForward() }, LinearLayout.LayoutParams(-2, -1))
                   b.addView(btn("\u27F3") { w.reload() }, LinearLayout.LayoutParams(-2, -1))
                   b.addView(title, LinearLayout.LayoutParams(0, -1, 1f))
@@ -960,7 +1208,9 @@ jobs:
                   b.addView(alphaBtn, LinearLayout.LayoutParams(-2, -1))
                   b.addView(lockBtn, LinearLayout.LayoutParams(-2, -1))
                   b.addView(btn("\u2212") { minimize() }, LinearLayout.LayoutParams(-2, -1))
-                  b.addView(btn("\u2715") { hideWindow() }, LinearLayout.LayoutParams(-2, -1))
+                  b.addView(btn("\u2715") {
+                      if (waMode && prefs.getBoolean("lowmem", true)) stopSelf() else hideWindow()
+                  }, LinearLayout.LayoutParams(-2, -1))
                   r.addView(b, FrameLayout.LayoutParams(-1, dp(40)))
 
                   val hd = TextView(this).apply {
@@ -1008,9 +1258,13 @@ jobs:
                           MotionEvent.ACTION_MOVE -> {
                               lp.width = maxOf(dp(240), sw + (e.rawX - rx).toInt())
                               lp.height = maxOf(dp(160), sh + (e.rawY - ry).toInt())
+                              scaleTick()
                               update()
                           }
-                          MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> savePos()
+                          MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
+                              savePos()
+                              applyScale()
+                          }
                       }
                       true
                   }
@@ -1057,6 +1311,7 @@ jobs:
                   if (shown) root?.let { wm?.removeView(it) }
                   shown = false
                   prefs.unregisterOnSharedPreferenceChangeListener(prefListener)
+                  web?.resumeTimers()
                   web?.destroy()
                   root = null
                   web = null
@@ -1126,6 +1381,204 @@ jobs:
               }
           }
           EOF_FILE_7
+          mkdir -p app/src/main/java/com/example/floatweb
+          cat > app/src/main/java/com/example/floatweb/WaNotifService.kt <<'EOF_FILE_8'
+          package com.example.floatweb
+
+          import android.app.Notification
+          import android.content.Intent
+          import android.content.SharedPreferences
+          import android.graphics.Color
+          import android.graphics.PixelFormat
+          import android.graphics.drawable.GradientDrawable
+          import android.provider.Settings
+          import android.service.notification.NotificationListenerService
+          import android.service.notification.StatusBarNotification
+          import android.view.Gravity
+          import android.view.MotionEvent
+          import android.view.WindowManager
+          import android.widget.TextView
+          import kotlin.math.abs
+
+          // Bubble WhatsApp ringan: hanya satu View kecil, tanpa WebView.
+          // WhatsApp Web baru dimuat saat bubble diketuk, dan ditutup lagi (opsi hemat RAM).
+          class WaNotifService : NotificationListenerService() {
+
+              private val pkgs = setOf("com.whatsapp", "com.whatsapp.w4b")
+              private var wm: WindowManager? = null
+              private var bubble: TextView? = null
+              private var lastTitle = ""
+
+              private val prefL = SharedPreferences.OnSharedPreferenceChangeListener { _, key ->
+                  if (key == "wabubble") refresh()
+              }
+
+              private fun prefs() = getSharedPreferences("web", MODE_PRIVATE)
+
+              private fun dp(v: Int) = (v * resources.displayMetrics.density).toInt()
+
+              override fun onListenerConnected() {
+                  prefs().registerOnSharedPreferenceChangeListener(prefL)
+                  refresh()
+              }
+
+              override fun onListenerDisconnected() {
+                  prefs().unregisterOnSharedPreferenceChangeListener(prefL)
+                  removeBubble()
+              }
+
+              override fun onNotificationPosted(sbn: StatusBarNotification?) {
+                  if (sbn != null && sbn.packageName in pkgs) refresh()
+              }
+
+              override fun onNotificationRemoved(sbn: StatusBarNotification?) {
+                  if (sbn != null && sbn.packageName in pkgs) refresh()
+              }
+
+              override fun onDestroy() {
+                  prefs().unregisterOnSharedPreferenceChangeListener(prefL)
+                  removeBubble()
+                  super.onDestroy()
+              }
+
+              private fun refresh() {
+                  if (!prefs().getBoolean("wabubble", false) || !Settings.canDrawOverlays(this)) {
+                      removeBubble()
+                      return
+                  }
+                  val list = try {
+                      activeNotifications
+                  } catch (e: Exception) {
+                      null
+                  }
+                  var count = 0
+                  var title = ""
+                  var latest = 0L
+                  if (list != null) {
+                      for (n in list) {
+                          if (n.packageName !in pkgs) continue
+                          val nt = n.notification
+                          if ((nt.flags and Notification.FLAG_GROUP_SUMMARY) != 0) continue
+                          if ((nt.flags and Notification.FLAG_ONGOING_EVENT) != 0) continue
+                          if (nt.category == Notification.CATEGORY_CALL) continue
+                          val t = nt.extras.getCharSequence(Notification.EXTRA_TITLE)?.toString() ?: continue
+                          if (t.isBlank()) continue
+                          if (n.postTime >= latest) {
+                              latest = n.postTime
+                              title = t
+                          }
+                          count++
+                      }
+                  }
+                  if (count == 0) {
+                      removeBubble()
+                      return
+                  }
+                  lastTitle = clean(title)
+                  val b = bubble ?: createBubble() ?: return
+                  b.text = if (count > 99) "99+" else count.toString()
+              }
+
+              // "Budi (3 pesan)" -> "Budi", "Budi @ Grup" -> "Grup"
+              private fun clean(t: String): String {
+                  var s = t
+                  val at = s.indexOf(" @ ")
+                  if (at > 0) s = s.substring(at + 3)
+                  s = s.replace(Regex("\\s*\\(\\d+[^)]*\\)\\s*$"), "")
+                  return s.trim()
+              }
+
+              private fun createBubble(): TextView? {
+                  val w = getSystemService(WINDOW_SERVICE) as WindowManager
+                  wm = w
+                  val size = dp(52)
+                  val p = WindowManager.LayoutParams(
+                      size, size,
+                      WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY,
+                      WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL,
+                      PixelFormat.TRANSLUCENT
+                  ).apply {
+                      gravity = Gravity.TOP or Gravity.START
+                      x = prefs().getInt("wbx", dp(8))
+                      y = prefs().getInt("wby", dp(240))
+                  }
+                  val t = TextView(this).apply {
+                      textSize = 18f
+                      setTextColor(Color.WHITE)
+                      gravity = Gravity.CENTER
+                      background = GradientDrawable().apply {
+                          shape = GradientDrawable.OVAL
+                          setColor(Color.parseColor("#25D366"))
+                          setStroke(dp(2), Color.WHITE)
+                      }
+                  }
+                  var sx = 0
+                  var sy = 0
+                  var tx = 0f
+                  var ty = 0f
+                  var moved = false
+                  t.setOnTouchListener { _, e ->
+                      when (e.action) {
+                          MotionEvent.ACTION_DOWN -> {
+                              sx = p.x
+                              sy = p.y
+                              tx = e.rawX
+                              ty = e.rawY
+                              moved = false
+                          }
+                          MotionEvent.ACTION_MOVE -> {
+                              val dx = e.rawX - tx
+                              val dy = e.rawY - ty
+                              if (abs(dx) > dp(8) || abs(dy) > dp(8)) moved = true
+                              if (moved) {
+                                  p.x = sx + dx.toInt()
+                                  p.y = sy + dy.toInt()
+                                  try {
+                                      w.updateViewLayout(t, p)
+                                  } catch (ex: Exception) {
+                                  }
+                              }
+                          }
+                          MotionEvent.ACTION_UP -> {
+                              if (moved) {
+                                  prefs().edit().putInt("wbx", p.x).putInt("wby", p.y).apply()
+                              } else {
+                                  openChat()
+                              }
+                          }
+                      }
+                      true
+                  }
+                  return try {
+                      w.addView(t, p)
+                      bubble = t
+                      t
+                  } catch (e: Exception) {
+                      null
+                  }
+              }
+
+              private fun openChat() {
+                  val i = Intent(this, FloatService::class.java)
+                      .putExtra("url", "https://web.whatsapp.com/")
+                      .putExtra("chat", lastTitle)
+                  try {
+                      startForegroundService(i)
+                  } catch (e: Exception) {
+                  }
+                  removeBubble()
+              }
+
+              private fun removeBubble() {
+                  val b = bubble ?: return
+                  try {
+                      wm?.removeView(b)
+                  } catch (e: Exception) {
+                  }
+                  bubble = null
+              }
+          }
+          EOF_FILE_8
       - uses: gradle/actions/setup-gradle@v4
         with:
           gradle-version: 8.7
