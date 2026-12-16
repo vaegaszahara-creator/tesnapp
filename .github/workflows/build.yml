@@ -1247,7 +1247,10 @@ jobs:
                           }
                       }
                   }
-                  r.addView(w, FrameLayout.LayoutParams(-1, -1).apply { topMargin = dp(40) })
+                  r.addView(w, FrameLayout.LayoutParams(-1, -1).apply {
+                      topMargin = dp(40)
+                      bottomMargin = dp(22)
+                  })
                   r.setOnTouchListener { _, e ->
                       if (e.action == MotionEvent.ACTION_OUTSIDE) setFocusable(false)
                       false
@@ -1319,14 +1322,16 @@ jobs:
                   }, LinearLayout.LayoutParams(-2, -1))
                   r.addView(b, FrameLayout.LayoutParams(-1, dp(40)))
 
+                  // Pegangan ubah ukuran: strip sempit di bawah WebView, tidak menutupi isi halaman
                   val hd = TextView(this).apply {
                       text = "\u25E2"
                       setTextColor(Color.WHITE)
-                      textSize = 20f
-                      gravity = Gravity.CENTER
-                      setBackgroundColor(Color.parseColor("#99263238"))
+                      textSize = 12f
+                      gravity = Gravity.END or Gravity.CENTER_VERTICAL
+                      setPadding(0, 0, dp(10), 0)
+                      setBackgroundColor(Color.parseColor("#263238"))
                   }
-                  r.addView(hd, FrameLayout.LayoutParams(dp(40), dp(40), Gravity.BOTTOM or Gravity.END))
+                  r.addView(hd, FrameLayout.LayoutParams(-1, dp(22), Gravity.BOTTOM))
 
                   val bb = TextView(this).apply {
                       text = "\uD83C\uDF10"
