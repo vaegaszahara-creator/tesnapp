@@ -1,0 +1,355 @@
+name: Build APK
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 17
+      - name: Buat proyek Android
+        run: |
+          set -e
+          mkdir -p .
+          cat > settings.gradle.kts <<'EOF_FILE_0'
+          pluginManagement {
+              repositories {
+                  google()
+                  mavenCentral()
+                  gradlePluginPortal()
+              }
+          }
+          dependencyResolutionManagement {
+              repositories {
+                  google()
+                  mavenCentral()
+              }
+          }
+          rootProject.name = "WebMelayang"
+          include(":app")
+          EOF_FILE_0
+          mkdir -p .
+          cat > build.gradle.kts <<'EOF_FILE_1'
+          plugins {
+              id("com.android.application") version "8.5.2" apply false
+              id("org.jetbrains.kotlin.android") version "1.9.24" apply false
+          }
+          EOF_FILE_1
+          mkdir -p .
+          cat > gradle.properties <<'EOF_FILE_2'
+          org.gradle.jvmargs=-Xmx2g
+          android.useAndroidX=false
+          EOF_FILE_2
+          mkdir -p app
+          cat > app/build.gradle.kts <<'EOF_FILE_3'
+          plugins {
+              id("com.android.application")
+              id("org.jetbrains.kotlin.android")
+          }
+
+          android {
+              namespace = "com.example.floatweb"
+              compileSdk = 34
+
+              defaultConfig {
+                  applicationId = "com.example.floatweb"
+                  minSdk = 26
+                  targetSdk = 34
+                  versionCode = 1
+                  versionName = "1.0"
+              }
+              compileOptions {
+                  sourceCompatibility = JavaVersion.VERSION_17
+                  targetCompatibility = JavaVersion.VERSION_17
+              }
+              kotlinOptions {
+                  jvmTarget = "17"
+              }
+          }
+          EOF_FILE_3
+          mkdir -p app/src/main
+          cat > app/src/main/AndroidManifest.xml <<'EOF_FILE_4'
+          <?xml version="1.0" encoding="utf-8"?>
+          <manifest xmlns:android="http://schemas.android.com/apk/res/android">
+
+              <uses-permission android:name="android.permission.INTERNET" />
+              <uses-permission android:name="android.permission.SYSTEM_ALERT_WINDOW" />
+              <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
+              <uses-permission android:name="android.permission.FOREGROUND_SERVICE_SPECIAL_USE" />
+              <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
+
+              <application
+                  android:label="Web Melayang"
+                  android:icon="@android:drawable/ic_menu_view"
+                  android:theme="@android:style/Theme.DeviceDefault.Light"
+                  android:usesCleartextTraffic="true">
+
+                  <activity android:name=".MainActivity" android:exported="true">
+                      <intent-filter>
+                          <action android:name="android.intent.action.MAIN" />
+                          <category android:name="android.intent.category.LAUNCHER" />
+                      </intent-filter>
+                  </activity>
+
+                  <service
+                      android:name=".FloatService"
+                      android:exported="false"
+                      android:foregroundServiceType="specialUse">
+                      <property
+                          android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE"
+                          android:value="floating_browser" />
+                  </service>
+              </application>
+          </manifest>
+          EOF_FILE_4
+          mkdir -p app/src/main/java/com/example/floatweb
+          cat > app/src/main/java/com/example/floatweb/MainActivity.kt <<'EOF_FILE_5'
+          package com.example.floatweb
+
+          import android.app.Activity
+          import android.content.Intent
+          import android.net.Uri
+          import android.os.Build
+          import android.os.Bundle
+          import android.provider.Settings
+          import android.view.Gravity
+          import android.widget.Button
+          import android.widget.EditText
+          import android.widget.LinearLayout
+          import android.widget.Toast
+
+          class MainActivity : Activity() {
+
+              override fun onCreate(savedInstanceState: Bundle?) {
+                  super.onCreate(savedInstanceState)
+
+                  if (Build.VERSION.SDK_INT >= 33) {
+                      requestPermissions(arrayOf("android.permission.POST_NOTIFICATIONS"), 1)
+                  }
+
+                  val pad = (24 * resources.displayMetrics.density).toInt()
+                  val layout = LinearLayout(this).apply {
+                      orientation = LinearLayout.VERTICAL
+                      gravity = Gravity.CENTER_VERTICAL
+                      setPadding(pad, pad, pad, pad)
+                  }
+
+                  val input = EditText(this).apply {
+                      hint = "Alamat web atau kata pencarian"
+                      setText("https://www.google.com")
+                      setSingleLine()
+                  }
+                  val start = Button(this).apply { text = "Mulai melayang" }
+                  val stop = Button(this).apply { text = "Hentikan" }
+
+                  start.setOnClickListener {
+                      if (!Settings.canDrawOverlays(this)) {
+                          Toast.makeText(this, "Aktifkan izin 'Tampilkan di atas aplikasi lain', lalu tekan Mulai lagi", Toast.LENGTH_LONG).show()
+                          startActivity(Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION, Uri.parse("package:" + packageName)))
+                          return@setOnClickListener
+                      }
+                      val svc = Intent(this, FloatService::class.java).putExtra("url", normalize(input.text.toString()))
+                      startForegroundService(svc)
+                      moveTaskToBack(true)
+                  }
+                  stop.setOnClickListener {
+                      stopService(Intent(this, FloatService::class.java))
+                  }
+
+                  layout.addView(input)
+                  layout.addView(start)
+                  layout.addView(stop)
+                  setContentView(layout)
+              }
+
+              private fun normalize(raw: String): String {
+                  val t = raw.trim()
+                  if (t.isEmpty()) return "https://www.google.com"
+                  if (t.startsWith("http://") || t.startsWith("https://")) return t
+                  if (!t.contains(" ") && t.contains(".")) return "https://" + t
+                  return "https://www.google.com/search?q=" + Uri.encode(t)
+              }
+          }
+          EOF_FILE_5
+          mkdir -p app/src/main/java/com/example/floatweb
+          cat > app/src/main/java/com/example/floatweb/FloatService.kt <<'EOF_FILE_6'
+          package com.example.floatweb
+
+          import android.annotation.SuppressLint
+          import android.app.Notification
+          import android.app.NotificationChannel
+          import android.app.NotificationManager
+          import android.app.PendingIntent
+          import android.app.Service
+          import android.content.Intent
+          import android.content.pm.ServiceInfo
+          import android.graphics.Color
+          import android.graphics.PixelFormat
+          import android.os.Build
+          import android.os.IBinder
+          import android.view.Gravity
+          import android.view.MotionEvent
+          import android.view.WindowManager
+          import android.webkit.WebView
+          import android.webkit.WebViewClient
+          import android.widget.FrameLayout
+          import android.widget.LinearLayout
+          import android.widget.TextView
+
+          class FloatService : Service() {
+
+              private var wm: WindowManager? = null
+              private var root: FrameLayout? = null
+              private var web: WebView? = null
+              private lateinit var lp: WindowManager.LayoutParams
+
+              private fun dp(v: Int) = (v * resources.displayMetrics.density).toInt()
+
+              override fun onBind(intent: Intent?): IBinder? = null
+
+              override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+                  if (intent?.action == "STOP") {
+                      stopSelf()
+                      return START_NOT_STICKY
+                  }
+                  startAsForeground()
+                  val url = intent?.getStringExtra("url") ?: "https://www.google.com"
+                  if (root == null) buildWindow()
+                  web?.loadUrl(url)
+                  return START_NOT_STICKY
+              }
+
+              private fun startAsForeground() {
+                  val nm = getSystemService(NOTIFICATION_SERVICE) as NotificationManager
+                  nm.createNotificationChannel(
+                      NotificationChannel("float", "Web Melayang", NotificationManager.IMPORTANCE_LOW)
+                  )
+                  val stopIntent = PendingIntent.getService(
+                      this, 0,
+                      Intent(this, FloatService::class.java).setAction("STOP"),
+                      PendingIntent.FLAG_IMMUTABLE
+                  )
+                  val n: Notification = Notification.Builder(this, "float")
+                      .setSmallIcon(android.R.drawable.ic_menu_view)
+                      .setContentTitle("Jendela web aktif")
+                      .setContentText("Ketuk untuk menutup")
+                      .setContentIntent(stopIntent)
+                      .build()
+                  if (Build.VERSION.SDK_INT >= 34) {
+                      startForeground(1, n, ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE)
+                  } else {
+                      startForeground(1, n)
+                  }
+              }
+
+              @SuppressLint("SetJavaScriptEnabled", "ClickableViewAccessibility")
+              private fun buildWindow() {
+                  wm = getSystemService(WINDOW_SERVICE) as WindowManager
+                  lp = WindowManager.LayoutParams(
+                      dp(300), dp(420),
+                      WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY,
+                      WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL,
+                      PixelFormat.TRANSLUCENT
+                  ).apply {
+                      gravity = Gravity.TOP or Gravity.START
+                      x = dp(20)
+                      y = dp(80)
+                  }
+
+                  val r = FrameLayout(this).apply { setBackgroundColor(Color.WHITE) }
+                  val w = WebView(this).apply {
+                      settings.javaScriptEnabled = true
+                      settings.domStorageEnabled = true
+                      webViewClient = WebViewClient()
+                  }
+                  r.addView(w, FrameLayout.LayoutParams(-1, -1).apply { topMargin = dp(40) })
+
+                  fun btn(t: String, action: () -> Unit) = TextView(this).apply {
+                      text = t
+                      setTextColor(Color.WHITE)
+                      textSize = 18f
+                      gravity = Gravity.CENTER
+                      setPadding(dp(14), 0, dp(14), 0)
+                      setOnClickListener { action() }
+                  }
+
+                  val title = TextView(this).apply {
+                      text = "geser di sini"
+                      setTextColor(Color.LTGRAY)
+                      textSize = 12f
+                      gravity = Gravity.CENTER
+                  }
+
+                  val bar = LinearLayout(this).apply {
+                      setBackgroundColor(Color.parseColor("#263238"))
+                      gravity = Gravity.CENTER_VERTICAL
+                  }
+                  bar.addView(btn("\u25C0") { if (w.canGoBack()) w.goBack() }, LinearLayout.LayoutParams(-2, -1))
+                  bar.addView(btn("\u27F3") { w.reload() }, LinearLayout.LayoutParams(-2, -1))
+                  bar.addView(title, LinearLayout.LayoutParams(0, -1, 1f))
+                  bar.addView(btn("\u2715") { stopSelf() }, LinearLayout.LayoutParams(-2, -1))
+                  r.addView(bar, FrameLayout.LayoutParams(-1, dp(40)))
+
+                  val handle = TextView(this).apply {
+                      text = "\u25E2"
+                      setTextColor(Color.WHITE)
+                      textSize = 20f
+                      gravity = Gravity.CENTER
+                      setBackgroundColor(Color.parseColor("#99263238"))
+                  }
+                  r.addView(handle, FrameLayout.LayoutParams(dp(40), dp(40), Gravity.BOTTOM or Gravity.END))
+
+                  var sx = 0; var sy = 0; var tx = 0f; var ty = 0f
+                  title.setOnTouchListener { _, e ->
+                      when (e.action) {
+                          MotionEvent.ACTION_DOWN -> { sx = lp.x; sy = lp.y; tx = e.rawX; ty = e.rawY }
+                          MotionEvent.ACTION_MOVE -> {
+                              lp.x = sx + (e.rawX - tx).toInt()
+                              lp.y = sy + (e.rawY - ty).toInt()
+                              wm?.updateViewLayout(r, lp)
+                          }
+                      }
+                      true
+                  }
+
+                  var sw = 0; var sh = 0; var rx = 0f; var ry = 0f
+                  handle.setOnTouchListener { _, e ->
+                      when (e.action) {
+                          MotionEvent.ACTION_DOWN -> { sw = lp.width; sh = lp.height; rx = e.rawX; ry = e.rawY }
+                          MotionEvent.ACTION_MOVE -> {
+                              lp.width = maxOf(dp(160), sw + (e.rawX - rx).toInt())
+                              lp.height = maxOf(dp(160), sh + (e.rawY - ry).toInt())
+                              wm?.updateViewLayout(r, lp)
+                          }
+                      }
+                      true
+                  }
+
+                  wm?.addView(r, lp)
+                  root = r
+                  web = w
+              }
+
+              override fun onDestroy() {
+                  root?.let { wm?.removeView(it) }
+                  web?.destroy()
+                  root = null
+                  web = null
+                  super.onDestroy()
+              }
+          }
+          EOF_FILE_6
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: 8.7
+      - name: Build
+        run: gradle assembleDebug --no-daemon
+      - uses: actions/upload-artifact@v4
+        with:
+          name: WebMelayang-APK
+          path: app/build/outputs/apk/debug/app-debug.apk
