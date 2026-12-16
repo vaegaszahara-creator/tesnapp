@@ -181,6 +181,8 @@ jobs:
           import android.graphics.Typeface
           import android.graphics.drawable.GradientDrawable
           import android.graphics.drawable.RippleDrawable
+          import android.widget.RadioButton
+          import android.widget.RadioGroup
           import android.view.View
 
           class MainActivity : Activity() {
@@ -312,6 +314,31 @@ jobs:
                       setOnCheckedChangeListener { _, on -> prefs.edit().putBoolean("lowmem", on).apply() }
                   }
                   waBtn.setOnClickListener { launch("https://web.whatsapp.com/") }
+                  val waLabel = TextView(this).apply {
+                      text = "Tampilan WhatsApp Web:"
+                      setPadding(0, dp(8), 0, 0)
+                  }
+                  val waSmartRb = RadioButton(this).apply {
+                      text = "Smart Chat Bubble (satu kolom, ringan)"
+                      id = View.generateViewId()
+                  }
+                  val waOrigRb = RadioButton(this).apply {
+                      text = "Original (tampilan desktop WhatsApp Web)"
+                      id = View.generateViewId()
+                  }
+                  val waGroup = RadioGroup(this).apply {
+                      addView(waSmartRb)
+                      addView(waOrigRb)
+                      check(if (prefs.getString("wastyle", "smart") == "original") waOrigRb.id else waSmartRb.id)
+                      setOnCheckedChangeListener { _, checkedId ->
+                          prefs.edit().putString("wastyle", if (checkedId == waOrigRb.id) "original" else "smart").apply()
+                      }
+                  }
+                  for (rb in listOf(waSmartRb, waOrigRb)) {
+                      rb.typeface = serif
+                      rb.setTextColor(ink)
+                      rb.buttonTintList = ColorStateList.valueOf(ink)
+                  }
                   val fpsTitle = TextView(this).apply {
                       text = "Pengaturan: batas FPS"
                       setPadding(0, pad / 2, 0, 0)
@@ -390,6 +417,8 @@ jobs:
                   layout.addView(stop)
                   layout.addView(htmlBtn)
                   layout.addView(waBtn)
+                  layout.addView(waLabel)
+                  layout.addView(waGroup)
                   layout.addView(waBubbleBox)
                   layout.addView(lowBox)
                   layout.addView(adBox)
@@ -725,13 +754,14 @@ jobs:
               (function(){
               if (window.__wal) return;
               window.__wal = 1;
+              var LAYOUT = __LAYOUT__;
               var st = document.createElement('style');
               st.textContent =
               'html,body,#app{min-width:0!important;max-width:none!important;width:100%!important;overflow-x:hidden!important}' +
               '.wal-w{min-width:0!important;max-width:none!important;width:100%!important}' +
               '.wal-fw{min-width:0!important;max-width:none!important;width:100%!important;flex:1 1 100%!important}' +
               '.wal-hide{display:none!important}';
-              (document.head || document.documentElement).appendChild(st);
+              if (LAYOUT) (document.head || document.documentElement).appendChild(st);
               var rowEl = null, timer = 0;
 
               function findRow(a){
@@ -752,6 +782,7 @@ jobs:
               }
 
               function layout(){
+              if (!LAYOUT) return;
               var ps = document.getElementById('pane-side');
               var main = document.getElementById('main');
               if (!rowEl || !document.documentElement.contains(rowEl)) {
@@ -817,7 +848,7 @@ jobs:
 
               function boot(){
               if (!document.body) { setTimeout(boot, 100); return; }
-              new MutationObserver(sched).observe(document.body, {childList:true, subtree:true});
+              if (LAYOUT) new MutationObserver(sched).observe(document.body, {childList:true, subtree:true});
               sched();
               }
               boot();
@@ -831,6 +862,7 @@ jobs:
               private val prefListener = SharedPreferences.OnSharedPreferenceChangeListener { _, key ->
                   if (key == "fps") applyFps()
                   if (key == "refw") applyScale()
+                  if (key == "wastyle" && waMode) web?.reload()
                   if (key == "desktop") {
                       applyUa()
                       web?.reload()
@@ -839,8 +871,10 @@ jobs:
 
               private fun fps(): Int = prefs.getInt("fps", 0)
 
+              private fun waSmart(): Boolean = prefs.getString("wastyle", "smart") != "original"
+
               private fun fpsJs(): String =
-                  if (waMode) waScript + scaleJs()
+                  if (waMode) waScript.replace("__LAYOUT__", waSmart().toString()) + scaleJs()
                   else fpsScript.replace("__FPS__", fps().toString()) + scaleJs()
 
               private fun applyFps() {
@@ -894,7 +928,13 @@ jobs:
 
               private fun scaleJs(): String {
                   var w = prefs.getInt("refw", 360)
-                  if (waMode && (w <= 0 || w > 480)) w = 360
+                  if (waMode) {
+                      if (waSmart()) {
+                          if (w <= 0 || w > 480) w = 360
+                      } else if (w < 640) {
+                          w = 1024
+                      }
+                  }
                   val pxW = when {
                       !::lp.isInitialized -> dp(300)
                       minimized -> savedNormal[2]
