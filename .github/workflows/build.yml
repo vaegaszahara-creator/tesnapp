@@ -112,7 +112,21 @@ jobs:
                           <category android:name="android.intent.category.DEFAULT" />
                           <data android:mimeType="text/plain" />
                       </intent-filter>
+                      <intent-filter>
+                          <action android:name="android.intent.action.VIEW" />
+                          <category android:name="android.intent.category.DEFAULT" />
+                          <data android:scheme="content" />
+                          <data android:scheme="file" />
+                          <data android:mimeType="text/html" />
+                      </intent-filter>
                   </activity>
+
+                  <activity
+                      android:name=".PickerActivity"
+                      android:exported="false"
+                      android:excludeFromRecents="true"
+                      android:taskAffinity=""
+                      android:theme="@android:style/Theme.Translucent.NoTitleBar" />
 
                   <service
                       android:name=".FloatService"
@@ -136,6 +150,17 @@ jobs:
           import android.os.Build
           import android.os.Bundle
           import android.provider.Settings
+          import android.content.pm.ShortcutInfo
+          import android.content.pm.ShortcutManager
+          import android.graphics.Bitmap
+          import android.graphics.Canvas
+          import android.graphics.Color
+          import android.graphics.Paint
+          import android.graphics.drawable.Icon
+          import android.view.Gravity
+          import android.widget.AdapterView
+          import android.widget.ArrayAdapter
+          import android.widget.Spinner
           import android.widget.Button
           import android.widget.CheckBox
           import android.widget.EditText
@@ -176,6 +201,27 @@ jobs:
                   val start = Button(this).apply { text = "Mulai melayang" }
                   val save = Button(this).apply { text = "Simpan ke favorit" }
                   val stop = Button(this).apply { text = "Hentikan" }
+                  val htmlBtn = Button(this).apply { text = "Jalankan HTML" }
+                  val fpsTitle = TextView(this).apply {
+                      text = "Pengaturan: batas FPS"
+                      setPadding(0, pad / 2, 0, 0)
+                  }
+                  val fpsVals = intArrayOf(0, 30, 60, 90, 120)
+                  val fpsSpin = Spinner(this).apply {
+                      adapter = ArrayAdapter(
+                          this@MainActivity,
+                          android.R.layout.simple_spinner_dropdown_item,
+                          listOf("Otomatis", "30 FPS", "60 FPS", "90 FPS", "120 FPS")
+                      )
+                      setSelection(maxOf(0, fpsVals.indexOf(prefs.getInt("fps", 0))))
+                      onItemSelectedListener = object : AdapterView.OnItemSelectedListener {
+                          override fun onItemSelected(p: AdapterView<*>?, v: android.view.View?, pos: Int, id: Long) {
+                              prefs.edit().putInt("fps", fpsVals[pos]).apply()
+                          }
+
+                          override fun onNothingSelected(p: AdapterView<*>?) {}
+                      }
+                  }
                   val adBox = CheckBox(this).apply {
                       text = "Pemblokir iklan"
                       isChecked = prefs.getBoolean("adblock", true)
@@ -202,16 +248,20 @@ jobs:
                       stopService(Intent(this, FloatService::class.java))
                   }
 
+                  htmlBtn.setOnClickListener { showHtmlDialog() }
                   layout.addView(input)
                   layout.addView(start)
                   layout.addView(save)
                   layout.addView(stop)
+                  layout.addView(htmlBtn)
                   layout.addView(adBox)
+                  layout.addView(fpsTitle)
+                  layout.addView(fpsSpin)
                   layout.addView(favTitle)
                   layout.addView(favBox)
                   setContentView(ScrollView(this).apply { addView(layout) })
                   refreshFavs()
-                  handleIntent(intent)
+                  if (savedInstanceState == null) handleIntent(intent)
               }
 
               override fun onNewIntent(intent: Intent?) {
@@ -221,7 +271,27 @@ jobs:
               }
 
               private fun handleIntent(i: Intent?) {
-                  val url: String = when (i?.action) {
+                  if (i == null) return
+                  if (i.action == "com.example.floatweb.RUN_HTML") {
+                      showHtmlDialog()
+                      return
+                  }
+                  val d = i.data
+                  if (i.action == Intent.ACTION_VIEW && d != null && (d.scheme == "content" || d.scheme == "file")) {
+                      val text = try {
+                          contentResolver.openInputStream(d)?.bufferedReader()?.use { it.readText() }
+                      } catch (e: Exception) {
+                          null
+                      }
+                      if (text == null) {
+                          Toast.makeText(this, "Gagal membaca file HTML", Toast.LENGTH_LONG).show()
+                          return
+                      }
+                      runHtml(text.take(5000000))
+                      if (Settings.canDrawOverlays(this)) finish()
+                      return
+                  }
+                  val url: String = when (i.action) {
                       Intent.ACTION_VIEW -> i.dataString
                       Intent.ACTION_SEND -> i.getStringExtra(Intent.EXTRA_TEXT)?.let { t ->
                           Regex("https?://\\S+").find(t)?.value ?: t
@@ -229,18 +299,15 @@ jobs:
                       else -> null
                   } ?: return
                   input.setText(url)
-                  if (Settings.canDrawOverlays(this)) {
-                      launch(url)
-                      finish()
-                  } else {
-                      launch(url)
-                  }
+                  launch(url)
+                  if (Settings.canDrawOverlays(this)) finish()
               }
 
               private fun favs(): List<String> =
                   (prefs.getString("favs", "") ?: "").split("\n").filter { it.isNotBlank() }
 
               private fun refreshFavs() {
+                  updateShortcuts()
                   favBox.removeAllViews()
                   for (url in favs()) {
                       val b = Button(this).apply {
@@ -268,10 +335,78 @@ jobs:
                       startActivity(Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION, Uri.parse("package:" + packageName)))
                       return
                   }
-                  val url = normalize(raw)
-                  prefs.edit().putString("last", url).apply()
+                  val url = if (raw == "local:html") raw else normalize(raw)
+                  if (url != "local:html") prefs.edit().putString("last", url).apply()
                   startForegroundService(Intent(this, FloatService::class.java).putExtra("url", url))
                   moveTaskToBack(true)
+              }
+
+              private fun runHtml(html: String) {
+                  java.io.File(cacheDir, "page.html").writeText(html)
+                  launch("local:html")
+              }
+
+              private fun showHtmlDialog() {
+                  val f = java.io.File(cacheDir, "page.html")
+                  val et = EditText(this).apply {
+                      hint = "Tempel kode HTML di sini"
+                      minLines = 8
+                      maxLines = 16
+                      gravity = Gravity.TOP
+                      if (f.exists() && f.length() < 200000) setText(f.readText())
+                  }
+                  android.app.AlertDialog.Builder(this)
+                      .setTitle("Jalankan HTML")
+                      .setView(et)
+                      .setPositiveButton("Jalankan") { _, _ ->
+                          val t = et.text.toString()
+                          if (t.isNotBlank()) runHtml(t)
+                      }
+                      .setNegativeButton("Batal", null)
+                      .show()
+              }
+
+              private fun letterIcon(ch: String): Icon {
+                  val s = (48 * resources.displayMetrics.density).toInt()
+                  val bmp = Bitmap.createBitmap(s, s, Bitmap.Config.ARGB_8888)
+                  val c = Canvas(bmp)
+                  val p = Paint(Paint.ANTI_ALIAS_FLAG)
+                  p.color = Color.parseColor("#263238")
+                  c.drawCircle(s / 2f, s / 2f, s / 2f, p)
+                  p.color = Color.WHITE
+                  p.textSize = s * 0.5f
+                  p.textAlign = Paint.Align.CENTER
+                  c.drawText(ch.uppercase(), s / 2f, s / 2f - (p.descent() + p.ascent()) / 2, p)
+                  return Icon.createWithBitmap(bmp)
+              }
+
+              private fun updateShortcuts() {
+                  val sm = getSystemService(ShortcutManager::class.java) ?: return
+                  val list = ArrayList<ShortcutInfo>()
+                  list.add(
+                      ShortcutInfo.Builder(this, "run_html")
+                          .setShortLabel("Jalankan HTML")
+                          .setLongLabel("Jalankan HTML")
+                          .setIcon(letterIcon("H"))
+                          .setIntent(Intent("com.example.floatweb.RUN_HTML").setClass(this, MainActivity::class.java))
+                          .build()
+                  )
+                  for (url in favs().take(maxOf(0, sm.maxShortcutCountPerActivity - 1))) {
+                      val label = url.removePrefix("https://").removePrefix("http://")
+                          .removePrefix("www.").substringBefore("/")
+                      list.add(
+                          ShortcutInfo.Builder(this, url)
+                              .setShortLabel(label.take(16))
+                              .setLongLabel(label)
+                              .setIcon(letterIcon(label.take(1)))
+                              .setIntent(Intent(Intent.ACTION_VIEW, Uri.parse(url)).setClass(this, MainActivity::class.java))
+                              .build()
+                      )
+                  }
+                  try {
+                      sm.setDynamicShortcuts(list)
+                  } catch (e: Exception) {
+                  }
               }
 
               private fun normalize(raw: String): String {
@@ -298,6 +433,7 @@ jobs:
           import android.content.Intent
           import android.content.SharedPreferences
           import android.content.pm.ServiceInfo
+          import android.graphics.Bitmap
           import android.graphics.Color
           import android.graphics.PixelFormat
           import android.graphics.drawable.GradientDrawable
@@ -311,6 +447,7 @@ jobs:
           import android.view.WindowManager
           import android.webkit.CookieManager
           import android.webkit.URLUtil
+          import android.webkit.ValueCallback
           import android.webkit.WebChromeClient
           import android.webkit.WebResourceRequest
           import android.webkit.WebResourceResponse
@@ -324,6 +461,10 @@ jobs:
           import kotlin.math.abs
 
           class FloatService : Service() {
+
+              companion object {
+                  var pendingCb: ValueCallback<Array<Uri>>? = null
+              }
 
               private var wm: WindowManager? = null
               private var root: FrameLayout? = null
@@ -370,6 +511,57 @@ jobs:
                   })();
               """
 
+              private val fpsScript = """
+                  (function(){
+                    window.__fpsLimit = __FPS__;
+                    if (window.__raf) return;
+                    var raf = window.requestAnimationFrame.bind(window);
+                    window.__raf = raf;
+                    var nextId = 1, pending = {}, gate = 0;
+                    window.requestAnimationFrame = function(cb){
+                      var id = nextId++;
+                      pending[id] = 1;
+                      (function tick(){
+                        raf(function(t){
+                          if (!pending[id]) return;
+                          var lim = window.__fpsLimit;
+                          if (lim > 0 && t !== gate && t - gate < 1000 / lim - 2) { tick(); return; }
+                          gate = t;
+                          delete pending[id];
+                          cb(t);
+                        });
+                      })();
+                      return id;
+                    };
+                    window.cancelAnimationFrame = function(id){ delete pending[id]; };
+                  })();
+              """
+
+              private val prefListener = SharedPreferences.OnSharedPreferenceChangeListener { _, key ->
+                  if (key == "fps") applyFps()
+              }
+
+              private fun fps(): Int = prefs.getInt("fps", 0)
+
+              private fun fpsJs(): String = fpsScript.replace("__FPS__", fps().toString())
+
+              private fun applyFps() {
+                  if (!::lp.isInitialized) return
+                  lp.preferredRefreshRate = fps().toFloat()
+                  update()
+                  web?.evaluateJavascript("window.__fpsLimit=" + fps() + ";", null)
+              }
+
+              private fun loadTarget(url: String) {
+                  if (url == "local:html") {
+                      val f = java.io.File(cacheDir, "page.html")
+                      val html = if (f.exists()) f.readText() else "<p>HTML tidak ditemukan</p>"
+                      web?.loadDataWithBaseURL("https://local.page/", html, "text/html", "utf-8", null)
+                  } else {
+                      web?.loadUrl(url)
+                  }
+              }
+
               private fun dp(v: Int) = (v * resources.displayMetrics.density).toInt()
 
               override fun onBind(intent: Intent?): IBinder? = null
@@ -397,7 +589,7 @@ jobs:
                       showWindow()
                       expand()
                   }
-                  web?.loadUrl(url)
+                  loadTarget(url)
                   return START_NOT_STICKY
               }
 
@@ -537,6 +729,7 @@ jobs:
                       x = prefs.getInt("x", dp(20))
                       y = prefs.getInt("y", dp(80))
                       alpha = alphaLevel
+                      preferredRefreshRate = fps().toFloat()
                   }
 
                   val r = FrameLayout(this).apply { setBackgroundColor(Color.WHITE) }
@@ -556,7 +749,12 @@ jobs:
                               return null
                           }
 
+                          override fun onPageStarted(view: WebView?, url: String?, favicon: Bitmap?) {
+                              view?.evaluateJavascript(fpsJs(), null)
+                          }
+
                           override fun onPageFinished(view: WebView?, url: String?) {
+                              view?.evaluateJavascript(fpsJs(), null)
                               if (prefs.getBoolean("adblock", true)) {
                                   view?.evaluateJavascript(adScript, null)
                               }
@@ -584,12 +782,32 @@ jobs:
                           }
                       }
                       webChromeClient = object : WebChromeClient() {
-                          override fun onShowCustomView(view: View, callback: CustomViewCallback?) {
+                          override fun onShowCustomView(view: View, callback: WebChromeClient.CustomViewCallback?) {
                               enterFull(view, callback)
                           }
 
                           override fun onHideCustomView() {
                               exitFull()
+                          }
+
+                          override fun onShowFileChooser(
+                              webView: WebView?,
+                              filePathCallback: ValueCallback<Array<Uri>>?,
+                              fileChooserParams: WebChromeClient.FileChooserParams?
+                          ): Boolean {
+                              pendingCb?.onReceiveValue(null)
+                              pendingCb = filePathCallback
+                              val i = Intent(this@FloatService, PickerActivity::class.java)
+                                  .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                                  .putExtra("multiple", fileChooserParams?.mode == WebChromeClient.FileChooserParams.MODE_OPEN_MULTIPLE)
+                                  .putExtra("types", fileChooserParams?.acceptTypes ?: arrayOf<String>())
+                              try {
+                                  this@FloatService.startActivity(i)
+                              } catch (e: Exception) {
+                                  pendingCb?.onReceiveValue(null)
+                                  pendingCb = null
+                              }
+                              return true
                           }
                       }
                   }
@@ -723,6 +941,7 @@ jobs:
                   bar = b
                   handle = hd
                   bubble = bb
+                  prefs.registerOnSharedPreferenceChangeListener(prefListener)
                   wm?.addView(r, lp)
                   root = r
                   web = w
@@ -730,9 +949,12 @@ jobs:
               }
 
               override fun onDestroy() {
+                  pendingCb?.onReceiveValue(null)
+                  pendingCb = null
                   exitFull()
                   if (shown) root?.let { wm?.removeView(it) }
                   shown = false
+                  prefs.unregisterOnSharedPreferenceChangeListener(prefListener)
                   web?.destroy()
                   root = null
                   web = null
@@ -740,6 +962,68 @@ jobs:
               }
           }
           EOF_FILE_6
+          mkdir -p app/src/main/java/com/example/floatweb
+          cat > app/src/main/java/com/example/floatweb/PickerActivity.kt <<'EOF_FILE_7'
+          package com.example.floatweb
+
+          import android.app.Activity
+          import android.content.Intent
+          import android.net.Uri
+          import android.os.Bundle
+
+          class PickerActivity : Activity() {
+
+              override fun onCreate(savedInstanceState: Bundle?) {
+                  super.onCreate(savedInstanceState)
+                  if (savedInstanceState != null) return
+                  val multiple = intent.getBooleanExtra("multiple", false)
+                  val types = (intent.getStringArrayExtra("types") ?: arrayOf<String>()).filter { it.contains("/") }
+                  val pick = Intent(Intent.ACTION_OPEN_DOCUMENT)
+                  pick.addCategory(Intent.CATEGORY_OPENABLE)
+                  if (types.size == 1) {
+                      pick.type = types[0]
+                  } else {
+                      pick.type = "*/*"
+                      if (types.size > 1) pick.putExtra(Intent.EXTRA_MIME_TYPES, types.toTypedArray())
+                  }
+                  pick.putExtra(Intent.EXTRA_ALLOW_MULTIPLE, multiple)
+                  pick.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_PERSISTABLE_URI_PERMISSION)
+                  try {
+                      startActivityForResult(pick, 1)
+                  } catch (e: Exception) {
+                      deliver(null)
+                  }
+              }
+
+              override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
+                  super.onActivityResult(requestCode, resultCode, data)
+                  var out: Array<Uri>? = null
+                  if (resultCode == RESULT_OK && data != null) {
+                      val list = ArrayList<Uri>()
+                      val clip = data.clipData
+                      if (clip != null) {
+                          for (i in 0 until clip.itemCount) list.add(clip.getItemAt(i).uri)
+                      } else {
+                          data.data?.let { list.add(it) }
+                      }
+                      for (u in list) {
+                          try {
+                              contentResolver.takePersistableUriPermission(u, Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                          } catch (e: Exception) {
+                          }
+                      }
+                      if (list.isNotEmpty()) out = list.toTypedArray()
+                  }
+                  deliver(out)
+              }
+
+              private fun deliver(uris: Array<Uri>?) {
+                  FloatService.pendingCb?.onReceiveValue(uris)
+                  FloatService.pendingCb = null
+                  finish()
+              }
+          }
+          EOF_FILE_7
       - uses: gradle/actions/setup-gradle@v4
         with:
           gradle-version: 8.7
