@@ -82,6 +82,9 @@ jobs:
               <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
               <uses-permission android:name="android.permission.FOREGROUND_SERVICE_SPECIAL_USE" />
               <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
+              <uses-permission
+                  android:name="android.permission.WRITE_EXTERNAL_STORAGE"
+                  android:maxSdkVersion="28" />
 
               <application
                   android:label="Web Melayang"
@@ -89,10 +92,25 @@ jobs:
                   android:theme="@android:style/Theme.DeviceDefault.Light"
                   android:usesCleartextTraffic="true">
 
-                  <activity android:name=".MainActivity" android:exported="true">
+                  <activity
+                      android:name=".MainActivity"
+                      android:exported="true"
+                      android:launchMode="singleTop">
                       <intent-filter>
                           <action android:name="android.intent.action.MAIN" />
                           <category android:name="android.intent.category.LAUNCHER" />
+                      </intent-filter>
+                      <intent-filter>
+                          <action android:name="android.intent.action.VIEW" />
+                          <category android:name="android.intent.category.DEFAULT" />
+                          <category android:name="android.intent.category.BROWSABLE" />
+                          <data android:scheme="http" />
+                          <data android:scheme="https" />
+                      </intent-filter>
+                      <intent-filter>
+                          <action android:name="android.intent.action.SEND" />
+                          <category android:name="android.intent.category.DEFAULT" />
+                          <data android:mimeType="text/plain" />
                       </intent-filter>
                   </activity>
 
@@ -113,49 +131,72 @@ jobs:
 
           import android.app.Activity
           import android.content.Intent
+          import android.content.SharedPreferences
           import android.net.Uri
           import android.os.Build
           import android.os.Bundle
           import android.provider.Settings
-          import android.view.Gravity
           import android.widget.Button
+          import android.widget.CheckBox
           import android.widget.EditText
           import android.widget.LinearLayout
+          import android.widget.ScrollView
+          import android.widget.TextView
           import android.widget.Toast
 
           class MainActivity : Activity() {
 
+              private lateinit var prefs: SharedPreferences
+              private lateinit var input: EditText
+              private lateinit var favBox: LinearLayout
+
               override fun onCreate(savedInstanceState: Bundle?) {
                   super.onCreate(savedInstanceState)
+                  prefs = getSharedPreferences("web", MODE_PRIVATE)
 
-                  if (Build.VERSION.SDK_INT >= 33) {
-                      requestPermissions(arrayOf("android.permission.POST_NOTIFICATIONS"), 1)
+                  val need = mutableListOf<String>()
+                  if (Build.VERSION.SDK_INT >= 33) need.add("android.permission.POST_NOTIFICATIONS")
+                  if (Build.VERSION.SDK_INT < 29) need.add("android.permission.WRITE_EXTERNAL_STORAGE")
+                  if (need.isNotEmpty()) requestPermissions(need.toTypedArray(), 1)
+                  if (!prefs.contains("favs")) {
+                      prefs.edit().putString("favs", "https://m.youtube.com\nhttps://www.google.com").apply()
                   }
 
                   val pad = (24 * resources.displayMetrics.density).toInt()
                   val layout = LinearLayout(this).apply {
                       orientation = LinearLayout.VERTICAL
-                      gravity = Gravity.CENTER_VERTICAL
                       setPadding(pad, pad, pad, pad)
                   }
 
-                  val input = EditText(this).apply {
+                  input = EditText(this).apply {
                       hint = "Alamat web atau kata pencarian"
-                      setText("https://www.google.com")
+                      setText(prefs.getString("last", "https://www.google.com"))
                       setSingleLine()
                   }
                   val start = Button(this).apply { text = "Mulai melayang" }
+                  val save = Button(this).apply { text = "Simpan ke favorit" }
                   val stop = Button(this).apply { text = "Hentikan" }
+                  val adBox = CheckBox(this).apply {
+                      text = "Pemblokir iklan"
+                      isChecked = prefs.getBoolean("adblock", true)
+                      setOnCheckedChangeListener { _, on -> prefs.edit().putBoolean("adblock", on).apply() }
+                  }
+                  val favTitle = TextView(this).apply {
+                      text = "Favorit (ketuk untuk buka, tahan untuk hapus)"
+                      setPadding(0, pad / 2, 0, pad / 4)
+                  }
+                  favBox = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
 
-                  start.setOnClickListener {
-                      if (!Settings.canDrawOverlays(this)) {
-                          Toast.makeText(this, "Aktifkan izin 'Tampilkan di atas aplikasi lain', lalu tekan Mulai lagi", Toast.LENGTH_LONG).show()
-                          startActivity(Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION, Uri.parse("package:" + packageName)))
-                          return@setOnClickListener
+                  start.setOnClickListener { launch(input.text.toString()) }
+                  save.setOnClickListener {
+                      val url = normalize(input.text.toString())
+                      val list = favs().toMutableList()
+                      if (!list.contains(url)) {
+                          list.add(url)
+                          prefs.edit().putString("favs", list.joinToString("\n")).apply()
+                          refreshFavs()
                       }
-                      val svc = Intent(this, FloatService::class.java).putExtra("url", normalize(input.text.toString()))
-                      startForegroundService(svc)
-                      moveTaskToBack(true)
+                      Toast.makeText(this, "Tersimpan di favorit", Toast.LENGTH_SHORT).show()
                   }
                   stop.setOnClickListener {
                       stopService(Intent(this, FloatService::class.java))
@@ -163,8 +204,74 @@ jobs:
 
                   layout.addView(input)
                   layout.addView(start)
+                  layout.addView(save)
                   layout.addView(stop)
-                  setContentView(layout)
+                  layout.addView(adBox)
+                  layout.addView(favTitle)
+                  layout.addView(favBox)
+                  setContentView(ScrollView(this).apply { addView(layout) })
+                  refreshFavs()
+                  handleIntent(intent)
+              }
+
+              override fun onNewIntent(intent: Intent?) {
+                  super.onNewIntent(intent)
+                  setIntent(intent)
+                  handleIntent(intent)
+              }
+
+              private fun handleIntent(i: Intent?) {
+                  val url: String = when (i?.action) {
+                      Intent.ACTION_VIEW -> i.dataString
+                      Intent.ACTION_SEND -> i.getStringExtra(Intent.EXTRA_TEXT)?.let { t ->
+                          Regex("https?://\\S+").find(t)?.value ?: t
+                      }
+                      else -> null
+                  } ?: return
+                  input.setText(url)
+                  if (Settings.canDrawOverlays(this)) {
+                      launch(url)
+                      finish()
+                  } else {
+                      launch(url)
+                  }
+              }
+
+              private fun favs(): List<String> =
+                  (prefs.getString("favs", "") ?: "").split("\n").filter { it.isNotBlank() }
+
+              private fun refreshFavs() {
+                  favBox.removeAllViews()
+                  for (url in favs()) {
+                      val b = Button(this).apply {
+                          isAllCaps = false
+                          text = url.removePrefix("https://").removePrefix("http://")
+                          setOnClickListener {
+                              input.setText(url)
+                              launch(url)
+                          }
+                          setOnLongClickListener {
+                              val list = favs().toMutableList()
+                              list.remove(url)
+                              prefs.edit().putString("favs", list.joinToString("\n")).apply()
+                              refreshFavs()
+                              true
+                          }
+                      }
+                      favBox.addView(b)
+                  }
+              }
+
+              private fun launch(raw: String) {
+                  if (!Settings.canDrawOverlays(this)) {
+                      Toast.makeText(this, "Aktifkan izin 'Tampilkan di atas aplikasi lain', lalu tekan Mulai lagi", Toast.LENGTH_LONG).show()
+                      startActivity(Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION, Uri.parse("package:" + packageName)))
+                      return
+                  }
+                  val url = normalize(raw)
+                  prefs.edit().putString("last", url).apply()
+                  startForegroundService(Intent(this, FloatService::class.java).putExtra("url", url))
+                  moveTaskToBack(true)
               }
 
               private fun normalize(raw: String): String {
@@ -181,32 +288,87 @@ jobs:
           package com.example.floatweb
 
           import android.annotation.SuppressLint
+          import android.app.DownloadManager
           import android.app.Notification
           import android.app.NotificationChannel
           import android.app.NotificationManager
           import android.app.PendingIntent
           import android.app.Service
+          import android.content.Context
           import android.content.Intent
+          import android.content.SharedPreferences
           import android.content.pm.ServiceInfo
           import android.graphics.Color
           import android.graphics.PixelFormat
+          import android.graphics.drawable.GradientDrawable
+          import android.net.Uri
           import android.os.Build
+          import android.os.Environment
           import android.os.IBinder
           import android.view.Gravity
           import android.view.MotionEvent
+          import android.view.View
           import android.view.WindowManager
+          import android.webkit.CookieManager
+          import android.webkit.URLUtil
+          import android.webkit.WebChromeClient
+          import android.webkit.WebResourceRequest
+          import android.webkit.WebResourceResponse
           import android.webkit.WebView
           import android.webkit.WebViewClient
           import android.widget.FrameLayout
           import android.widget.LinearLayout
           import android.widget.TextView
+          import android.widget.Toast
+          import java.io.ByteArrayInputStream
+          import kotlin.math.abs
 
           class FloatService : Service() {
 
               private var wm: WindowManager? = null
               private var root: FrameLayout? = null
               private var web: WebView? = null
+              private var bar: View? = null
+              private var handle: View? = null
+              private var bubble: View? = null
+              private var shown = false
+              private var locked = false
+              private var minimized = false
+              private var alphaLevel = 1.0f
+              private var customView: View? = null
+              private var customCb: WebChromeClient.CustomViewCallback? = null
+              private var savedFull = IntArray(4)
+              private var savedNormal = IntArray(4)
               private lateinit var lp: WindowManager.LayoutParams
+              private val prefs: SharedPreferences by lazy { getSharedPreferences("web", MODE_PRIVATE) }
+
+              private val adHosts = listOf(
+                  "doubleclick.net", "googlesyndication.com", "googleadservices.com",
+                  "adservice.google.com", "2mdn.net", "adnxs.com", "taboola.com",
+                  "outbrain.com", "criteo.com", "criteo.net", "rubiconproject.com",
+                  "pubmatic.com", "openx.net", "amazon-adsystem.com", "moatads.com",
+                  "adsrvr.org", "advertising.com", "popads.net", "exoclick.com",
+                  "adsterra.com", "mgid.com", "revcontent.com", "smartadserver.com",
+                  "casalemedia.com", "propellerads.com", "onclickads.net"
+              )
+
+              private val adScript = """
+                  (function(){
+                    if (window.__adb) return;
+                    window.__adb = 1;
+                    var css = document.createElement('style');
+                    css.textContent = 'ins.adsbygoogle,.adsbygoogle,[id^="google_ads"],[id^="div-gpt-ad"],iframe[src*="doubleclick"],iframe[src*="googlesyndication"],.ytp-ad-module,.ytp-ad-overlay-container,.video-ads,ytd-ad-slot-renderer,ytd-display-ad-renderer,ytd-promoted-sparkles-web-renderer,ytm-promoted-sparkles-web-renderer,ytm-companion-ad-renderer{display:none!important}';
+                    document.documentElement.appendChild(css);
+                    setInterval(function(){
+                      var v = document.querySelector('video');
+                      if (document.querySelector('.ad-showing') && v && isFinite(v.duration) && v.duration > 0) {
+                        v.currentTime = v.duration;
+                      }
+                      var s = document.querySelector('.ytp-ad-skip-button,.ytp-skip-ad-button,.ytp-ad-skip-button-modern,.videoAdUiSkipButton');
+                      if (s) s.click();
+                    }, 500);
+                  })();
+              """
 
               private fun dp(v: Int) = (v * resources.displayMetrics.density).toInt()
 
@@ -218,10 +380,117 @@ jobs:
                       return START_NOT_STICKY
                   }
                   startAsForeground()
+                  if (intent?.action == "SHOW") {
+                      if (root == null) {
+                          buildWindow()
+                          web?.loadUrl("https://www.google.com")
+                      } else {
+                          showWindow()
+                          expand()
+                      }
+                      return START_NOT_STICKY
+                  }
                   val url = intent?.getStringExtra("url") ?: "https://www.google.com"
-                  if (root == null) buildWindow()
+                  if (root == null) {
+                      buildWindow()
+                  } else {
+                      showWindow()
+                      expand()
+                  }
                   web?.loadUrl(url)
                   return START_NOT_STICKY
+              }
+
+              private fun showWindow() {
+                  if (!shown) {
+                      root?.let { wm?.addView(it, lp) }
+                      web?.onResume()
+                      shown = true
+                  }
+              }
+
+              private fun hideWindow() {
+                  if (shown) {
+                      exitFull()
+                      root?.let { wm?.removeView(it) }
+                      web?.onPause()
+                      shown = false
+                  }
+              }
+
+              private fun update() {
+                  root?.let { if (shown) wm?.updateViewLayout(it, lp) }
+              }
+
+              private fun savePos() {
+                  if (minimized || customView != null) return
+                  prefs.edit()
+                      .putInt("x", lp.x).putInt("y", lp.y)
+                      .putInt("w", lp.width).putInt("h", lp.height)
+                      .apply()
+              }
+
+              private fun setUi(mini: Boolean) {
+                  web?.visibility = if (mini) View.INVISIBLE else View.VISIBLE
+                  bar?.visibility = if (mini) View.GONE else View.VISIBLE
+                  handle?.visibility = if (mini) View.GONE else View.VISIBLE
+                  bubble?.visibility = if (mini) View.VISIBLE else View.GONE
+                  root?.setBackgroundColor(if (mini) Color.TRANSPARENT else Color.WHITE)
+              }
+
+              private fun minimize() {
+                  if (minimized || customView != null) return
+                  savedNormal = intArrayOf(lp.x, lp.y, lp.width, lp.height)
+                  minimized = true
+                  setUi(true)
+                  lp.x = prefs.getInt("bx", dp(10))
+                  lp.y = prefs.getInt("by", dp(200))
+                  lp.width = dp(56)
+                  lp.height = dp(56)
+                  update()
+              }
+
+              private fun expand() {
+                  if (!minimized) return
+                  minimized = false
+                  setUi(false)
+                  lp.x = savedNormal[0]
+                  lp.y = savedNormal[1]
+                  lp.width = savedNormal[2]
+                  lp.height = savedNormal[3]
+                  update()
+              }
+
+              private fun enterFull(v: View, cb: WebChromeClient.CustomViewCallback?) {
+                  if (customView != null) {
+                      cb?.onCustomViewHidden()
+                      return
+                  }
+                  customView = v
+                  customCb = cb
+                  root?.addView(v, FrameLayout.LayoutParams(-1, -1))
+                  savedFull = intArrayOf(lp.x, lp.y, lp.width, lp.height)
+                  lp.x = 0
+                  lp.y = 0
+                  lp.width = -1
+                  lp.height = -1
+                  lp.flags = lp.flags or WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN or WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS
+                  update()
+              }
+
+              private fun exitFull() {
+                  val v = customView ?: return
+                  customView = null
+                  root?.removeView(v)
+                  val cb = customCb
+                  customCb = null
+                  cb?.onCustomViewHidden()
+                  lp.x = savedFull[0]
+                  lp.y = savedFull[1]
+                  lp.width = savedFull[2]
+                  lp.height = savedFull[3]
+                  lp.flags = lp.flags and (WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN or WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS).inv()
+                  update()
               }
 
               private fun startAsForeground() {
@@ -234,11 +503,17 @@ jobs:
                       Intent(this, FloatService::class.java).setAction("STOP"),
                       PendingIntent.FLAG_IMMUTABLE
                   )
+                  val showIntent = PendingIntent.getService(
+                      this, 1,
+                      Intent(this, FloatService::class.java).setAction("SHOW"),
+                      PendingIntent.FLAG_IMMUTABLE
+                  )
                   val n: Notification = Notification.Builder(this, "float")
                       .setSmallIcon(android.R.drawable.ic_menu_view)
-                      .setContentTitle("Jendela web aktif")
-                      .setContentText("Ketuk untuk menutup")
-                      .setContentIntent(stopIntent)
+                      .setContentTitle("Web Melayang aktif")
+                      .setContentText("Ketuk untuk menampilkan jendela")
+                      .setContentIntent(showIntent)
+                      .addAction(android.R.drawable.ic_menu_close_clear_cancel, "Hentikan", stopIntent)
                       .build()
                   if (Build.VERSION.SDK_INT >= 34) {
                       startForeground(1, n, ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE)
@@ -250,93 +525,214 @@ jobs:
               @SuppressLint("SetJavaScriptEnabled", "ClickableViewAccessibility")
               private fun buildWindow() {
                   wm = getSystemService(WINDOW_SERVICE) as WindowManager
+                  alphaLevel = prefs.getFloat("alpha", 1.0f)
                   lp = WindowManager.LayoutParams(
-                      dp(300), dp(420),
+                      maxOf(dp(240), prefs.getInt("w", dp(300))),
+                      maxOf(dp(160), prefs.getInt("h", dp(420))),
                       WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY,
-                      WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL,
+                      WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL or WindowManager.LayoutParams.FLAG_HARDWARE_ACCELERATED,
                       PixelFormat.TRANSLUCENT
                   ).apply {
                       gravity = Gravity.TOP or Gravity.START
-                      x = dp(20)
-                      y = dp(80)
+                      x = prefs.getInt("x", dp(20))
+                      y = prefs.getInt("y", dp(80))
+                      alpha = alphaLevel
                   }
 
                   val r = FrameLayout(this).apply { setBackgroundColor(Color.WHITE) }
                   val w = WebView(this).apply {
                       settings.javaScriptEnabled = true
                       settings.domStorageEnabled = true
-                      webViewClient = WebViewClient()
+                      settings.mediaPlaybackRequiresUserGesture = false
+                      setLayerType(View.LAYER_TYPE_HARDWARE, null)
+                      webViewClient = object : WebViewClient() {
+                          override fun shouldInterceptRequest(view: WebView?, request: WebResourceRequest?): WebResourceResponse? {
+                              if (request != null && !request.isForMainFrame && prefs.getBoolean("adblock", true)) {
+                                  val host = request.url.host ?: return null
+                                  if (adHosts.any { host == it || host.endsWith("." + it) }) {
+                                      return WebResourceResponse("text/plain", "utf-8", ByteArrayInputStream(ByteArray(0)))
+                                  }
+                              }
+                              return null
+                          }
+
+                          override fun onPageFinished(view: WebView?, url: String?) {
+                              if (prefs.getBoolean("adblock", true)) {
+                                  view?.evaluateJavascript(adScript, null)
+                              }
+                          }
+                      }
+                      setDownloadListener { url, userAgent, contentDisposition, mimeType, _ ->
+                          if (url.startsWith("blob:") || url.startsWith("data:")) {
+                              Toast.makeText(this@FloatService, "Jenis link ini belum didukung untuk diunduh", Toast.LENGTH_LONG).show()
+                          } else {
+                              try {
+                                  val name = URLUtil.guessFileName(url, contentDisposition, mimeType)
+                                  val req = DownloadManager.Request(Uri.parse(url))
+                                  req.setMimeType(mimeType)
+                                  CookieManager.getInstance().getCookie(url)?.let { req.addRequestHeader("cookie", it) }
+                                  req.addRequestHeader("User-Agent", userAgent)
+                                  req.setTitle(name)
+                                  req.setNotificationVisibility(DownloadManager.Request.VISIBILITY_VISIBLE_NOTIFY_COMPLETED)
+                                  req.setDestinationInExternalPublicDir(Environment.DIRECTORY_DOWNLOADS, name)
+                                  val dm = this@FloatService.getSystemService(Context.DOWNLOAD_SERVICE) as DownloadManager
+                                  dm.enqueue(req)
+                                  Toast.makeText(this@FloatService, "Mengunduh: " + name, Toast.LENGTH_SHORT).show()
+                              } catch (e: Exception) {
+                                  Toast.makeText(this@FloatService, "Gagal mengunduh file", Toast.LENGTH_LONG).show()
+                              }
+                          }
+                      }
+                      webChromeClient = object : WebChromeClient() {
+                          override fun onShowCustomView(view: View, callback: CustomViewCallback?) {
+                              enterFull(view, callback)
+                          }
+
+                          override fun onHideCustomView() {
+                              exitFull()
+                          }
+                      }
                   }
                   r.addView(w, FrameLayout.LayoutParams(-1, -1).apply { topMargin = dp(40) })
 
                   fun btn(t: String, action: () -> Unit) = TextView(this).apply {
                       text = t
                       setTextColor(Color.WHITE)
-                      textSize = 18f
+                      textSize = 15f
                       gravity = Gravity.CENTER
-                      setPadding(dp(14), 0, dp(14), 0)
+                      setPadding(dp(6), 0, dp(6), 0)
                       setOnClickListener { action() }
                   }
 
                   val title = TextView(this).apply {
-                      text = "geser di sini"
+                      text = "\u2261"
                       setTextColor(Color.LTGRAY)
-                      textSize = 12f
+                      textSize = 16f
                       gravity = Gravity.CENTER
                   }
 
-                  val bar = LinearLayout(this).apply {
+                  val lockBtn = btn("\uD83D\uDD13") { }
+                  lockBtn.setOnClickListener {
+                      locked = !locked
+                      lockBtn.text = if (locked) "\uD83D\uDD12" else "\uD83D\uDD13"
+                  }
+
+                  val alphaBtn = btn("\u25D0") {
+                      alphaLevel = when {
+                          alphaLevel > 0.9f -> 0.8f
+                          alphaLevel > 0.7f -> 0.6f
+                          alphaLevel > 0.5f -> 0.4f
+                          else -> 1.0f
+                      }
+                      lp.alpha = alphaLevel
+                      update()
+                      prefs.edit().putFloat("alpha", alphaLevel).apply()
+                  }
+
+                  val b = LinearLayout(this).apply {
                       setBackgroundColor(Color.parseColor("#263238"))
                       gravity = Gravity.CENTER_VERTICAL
                   }
-                  bar.addView(btn("\u25C0") { if (w.canGoBack()) w.goBack() }, LinearLayout.LayoutParams(-2, -1))
-                  bar.addView(btn("\u27F3") { w.reload() }, LinearLayout.LayoutParams(-2, -1))
-                  bar.addView(title, LinearLayout.LayoutParams(0, -1, 1f))
-                  bar.addView(btn("\u2715") { stopSelf() }, LinearLayout.LayoutParams(-2, -1))
-                  r.addView(bar, FrameLayout.LayoutParams(-1, dp(40)))
+                  b.addView(btn("\u25C0") { if (w.canGoBack()) w.goBack() }, LinearLayout.LayoutParams(-2, -1))
+                  b.addView(btn("\u25B6") { if (w.canGoForward()) w.goForward() }, LinearLayout.LayoutParams(-2, -1))
+                  b.addView(btn("\u27F3") { w.reload() }, LinearLayout.LayoutParams(-2, -1))
+                  b.addView(title, LinearLayout.LayoutParams(0, -1, 1f))
+                  b.addView(alphaBtn, LinearLayout.LayoutParams(-2, -1))
+                  b.addView(lockBtn, LinearLayout.LayoutParams(-2, -1))
+                  b.addView(btn("\u2212") { minimize() }, LinearLayout.LayoutParams(-2, -1))
+                  b.addView(btn("\u2715") { hideWindow() }, LinearLayout.LayoutParams(-2, -1))
+                  r.addView(b, FrameLayout.LayoutParams(-1, dp(40)))
 
-                  val handle = TextView(this).apply {
+                  val hd = TextView(this).apply {
                       text = "\u25E2"
                       setTextColor(Color.WHITE)
                       textSize = 20f
                       gravity = Gravity.CENTER
                       setBackgroundColor(Color.parseColor("#99263238"))
                   }
-                  r.addView(handle, FrameLayout.LayoutParams(dp(40), dp(40), Gravity.BOTTOM or Gravity.END))
+                  r.addView(hd, FrameLayout.LayoutParams(dp(40), dp(40), Gravity.BOTTOM or Gravity.END))
+
+                  val bb = TextView(this).apply {
+                      text = "\uD83C\uDF10"
+                      textSize = 24f
+                      gravity = Gravity.CENTER
+                      background = GradientDrawable().apply {
+                          shape = GradientDrawable.OVAL
+                          setColor(Color.parseColor("#263238"))
+                          setStroke(dp(2), Color.WHITE)
+                      }
+                      visibility = View.GONE
+                  }
+                  r.addView(bb, FrameLayout.LayoutParams(-1, -1))
 
                   var sx = 0; var sy = 0; var tx = 0f; var ty = 0f
                   title.setOnTouchListener { _, e ->
+                      if (locked) return@setOnTouchListener true
                       when (e.action) {
                           MotionEvent.ACTION_DOWN -> { sx = lp.x; sy = lp.y; tx = e.rawX; ty = e.rawY }
                           MotionEvent.ACTION_MOVE -> {
                               lp.x = sx + (e.rawX - tx).toInt()
                               lp.y = sy + (e.rawY - ty).toInt()
-                              wm?.updateViewLayout(r, lp)
+                              update()
                           }
+                          MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> savePos()
                       }
                       true
                   }
 
                   var sw = 0; var sh = 0; var rx = 0f; var ry = 0f
-                  handle.setOnTouchListener { _, e ->
+                  hd.setOnTouchListener { _, e ->
+                      if (locked) return@setOnTouchListener true
                       when (e.action) {
                           MotionEvent.ACTION_DOWN -> { sw = lp.width; sh = lp.height; rx = e.rawX; ry = e.rawY }
                           MotionEvent.ACTION_MOVE -> {
-                              lp.width = maxOf(dp(160), sw + (e.rawX - rx).toInt())
+                              lp.width = maxOf(dp(240), sw + (e.rawX - rx).toInt())
                               lp.height = maxOf(dp(160), sh + (e.rawY - ry).toInt())
-                              wm?.updateViewLayout(r, lp)
+                              update()
+                          }
+                          MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> savePos()
+                      }
+                      true
+                  }
+
+                  var bx0 = 0; var by0 = 0; var bdx = 0f; var bdy = 0f; var moved = false
+                  bb.setOnTouchListener { _, e ->
+                      when (e.action) {
+                          MotionEvent.ACTION_DOWN -> { bx0 = lp.x; by0 = lp.y; bdx = e.rawX; bdy = e.rawY; moved = false }
+                          MotionEvent.ACTION_MOVE -> {
+                              val dx = e.rawX - bdx
+                              val dy = e.rawY - bdy
+                              if (abs(dx) > dp(8) || abs(dy) > dp(8)) moved = true
+                              if (moved) {
+                                  lp.x = bx0 + dx.toInt()
+                                  lp.y = by0 + dy.toInt()
+                                  update()
+                              }
+                          }
+                          MotionEvent.ACTION_UP -> {
+                              if (moved) {
+                                  prefs.edit().putInt("bx", lp.x).putInt("by", lp.y).apply()
+                              } else {
+                                  expand()
+                              }
                           }
                       }
                       true
                   }
 
+                  bar = b
+                  handle = hd
+                  bubble = bb
                   wm?.addView(r, lp)
                   root = r
                   web = w
+                  shown = true
               }
 
               override fun onDestroy() {
-                  root?.let { wm?.removeView(it) }
+                  exitFull()
+                  if (shown) root?.let { wm?.removeView(it) }
+                  shown = false
                   web?.destroy()
                   root = null
                   web = null
