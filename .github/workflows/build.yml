@@ -1251,6 +1251,89 @@ jobs:
                   })();
               """
 
+              // Layar penuh "di dalam jendela": permintaan fullscreen dari halaman tidak diteruskan ke WebView.
+              // Elemen pemutar diperbesar dengan CSS sampai memenuhi area halaman, dan halaman diberi tahu
+              // bahwa ia sedang layar penuh (fullscreenElement + event), sehingga YouTube tidak menutupnya sendiri.
+              private val fswScript = """
+                  (function(){
+                    window.__fswOn = __ON__;
+                    if (window.__fsw) return;
+                    window.__fsw = 1;
+                    var cur = null, anc = [];
+                    var origReq = Element.prototype.requestFullscreen || Element.prototype.webkitRequestFullscreen;
+                    var origExit = document.exitFullscreen || document.webkitExitFullscreen;
+                    var st = document.createElement('style');
+                    st.textContent =
+                      '.__fsw_el{position:fixed!important;top:0!important;left:0!important;width:100vw!important;height:100vh!important;' +
+                      'max-width:none!important;max-height:none!important;z-index:2147483647!important;background:#000!important;margin:0!important;' +
+                      'transform:none!important;padding:0!important}' +
+                      '.__fsw_el video{width:100%!important;height:100%!important;max-height:none!important;object-fit:contain!important}' +
+                      '.__fsw_anc{transform:none!important;filter:none!important;contain:none!important;perspective:none!important;' +
+                      'will-change:auto!important;backdrop-filter:none!important;clip-path:none!important;overflow:visible!important}' +
+                      'html.__fsw_on,html.__fsw_on body{overflow:hidden!important}';
+                    (document.head || document.documentElement).appendChild(st);
+                    function fire(el){
+                      ['fullscreenchange','webkitfullscreenchange'].forEach(function(n){
+                        try { document.dispatchEvent(new Event(n, {bubbles: true})); } catch (e) {}
+                        try { if (el) el.dispatchEvent(new Event(n, {bubbles: true})); } catch (e) {}
+                      });
+                    }
+                    function enter(el){
+                      if (!window.__fswOn) return origReq ? origReq.call(el) : Promise.reject();
+                      if (cur === el) return Promise.resolve();
+                      if (cur) exit();
+                      cur = el;
+                      window.scrollTo(0, 0);
+                      el.classList.add('__fsw_el');
+                      var p = el.parentElement;
+                      while (p) { p.classList.add('__fsw_anc'); anc.push(p); p = p.parentElement; }
+                      document.documentElement.classList.add('__fsw_on');
+                      setTimeout(function(){ fire(el); window.dispatchEvent(new Event('resize')); }, 0);
+                      return Promise.resolve();
+                    }
+                    function exit(){
+                      if (!cur) return false;
+                      var el = cur;
+                      cur = null;
+                      el.classList.remove('__fsw_el');
+                      anc.forEach(function(a){ a.classList.remove('__fsw_anc'); });
+                      anc = [];
+                      document.documentElement.classList.remove('__fsw_on');
+                      setTimeout(function(){ fire(el); window.dispatchEvent(new Event('resize')); }, 0);
+                      return true;
+                    }
+                    window.__fswExit = exit;
+                    Element.prototype.requestFullscreen = function(){ return enter(this); };
+                    Element.prototype.webkitRequestFullscreen = function(){ return enter(this); };
+                    if (window.HTMLVideoElement) {
+                      HTMLVideoElement.prototype.webkitEnterFullscreen = function(){ return enter(this); };
+                    }
+                    document.exitFullscreen = function(){
+                      if (cur) { exit(); return Promise.resolve(); }
+                      return origExit ? origExit.call(document) : Promise.resolve();
+                    };
+                    document.webkitExitFullscreen = document.exitFullscreen;
+                    function def(name, getter){
+                      try { Object.defineProperty(document, name, {get: getter, configurable: true}); } catch (e) {}
+                    }
+                    var realFs = Object.getOwnPropertyDescriptor(Document.prototype, 'fullscreenElement');
+                    def('fullscreenElement', function(){ return cur || (realFs && realFs.get ? realFs.get.call(document) : null); });
+                    def('webkitFullscreenElement', function(){ return document.fullscreenElement; });
+                    def('webkitIsFullScreen', function(){ return !!document.fullscreenElement; });
+                    def('fullscreenEnabled', function(){ return true; });
+                    def('webkitFullscreenEnabled', function(){ return true; });
+                    try {
+                      if (screen.orientation && screen.orientation.lock) {
+                        var ol = screen.orientation.lock.bind(screen.orientation);
+                        screen.orientation.lock = function(o){ return window.__fswOn ? Promise.resolve() : ol(o); };
+                      }
+                    } catch (e) {}
+                  })();
+              """
+
+              private fun fswJs(): String =
+                  fswScript.replace("__ON__", prefs.getBoolean("fullinwin", false).toString())
+
               private fun keepAliveJs(): String =
                   keepAliveScript.replace("__RESUME__", prefs.getBoolean("autoresume", true).toString())
 
@@ -1985,12 +2068,13 @@ jobs:
                       setOnClickListener { action() }
                   }
 
-              // Tombol navigasi (kembali, menu, muat ulang): lebih besar & area sentuh lebih lebar
+              // Tombol bilah atas: semua seragam (ukuran ikon sama, lebar dibagi rata lewat bobot layout)
               private fun navBtn(t: String, action: () -> Unit): TextView =
-                  tb(t, Color.WHITE, 20f, action).apply {
-                      setPadding(dp(9), 0, dp(9), 0)
-                      minWidth = dp(40)
+                  tb(t, Color.WHITE, 18f, action).apply {
+                      setPadding(0, 0, 0, 0)
                   }
+
+              private fun topLp(w: Float = 1f) = LinearLayout.LayoutParams(0, -1, w)
 
               private fun relayoutTop() {
                   val top = dp(40) + topExtra()
@@ -2318,6 +2402,7 @@ jobs:
                   item("\u26F6  Layar penuh video: " + (if (prefs.getBoolean("fullinwin", false)) "di dalam jendela" else "seluruh layar")) {
                       val on = !prefs.getBoolean("fullinwin", false)
                       prefs.edit().putBoolean("fullinwin", on).apply()
+                      for (t in tabs) t.web.evaluateJavascript("window.__fswOn=" + on + ";window.__fswExit&&window.__fswExit();", null)
                       toast(if (on) "Layar penuh video hanya mengisi jendela melayang" else "Layar penuh video mengisi seluruh layar")
                   }
                   item("\u23E9  Kecepatan video: " + prefs.getFloat("vrate", 1f) + "x") { cycleVideoSpeed() }
@@ -2662,6 +2747,7 @@ jobs:
                               if (prefs.getBoolean("dark", false)) view?.evaluateJavascript(darkJs(true), null)
                               view?.evaluateJavascript(videoScript, null)
                               if (!wa) view?.evaluateJavascript(keepAliveJs(), null)
+                              if (!wa) view?.evaluateJavascript(fswJs(), null)
                               if (view === web) {
                                   updateUrlBar(url)
                                   setProgress(100)
@@ -2860,18 +2946,27 @@ jobs:
                   }
                   b.addView(navBtn("\u25C0") {
                       if (waMode) web?.evaluateJavascript("window.__walBack&&window.__walBack()", null)
-                      else web?.let { if (it.canGoBack()) it.goBack() }
-                  }, LinearLayout.LayoutParams(-2, -1))
-                  b.addView(navBtn("\u22EE") { toggleMenu() }, LinearLayout.LayoutParams(-2, -1))
-                  b.addView(navBtn("\u27F3") { web?.reload() }, LinearLayout.LayoutParams(-2, -1))
-                  // Ruang kosong di tengah bilah atas: tetap bisa dipakai untuk menggeser jendela
-                  val topSpacer = View(this)
-                  b.addView(topSpacer, LinearLayout.LayoutParams(0, -1, 1f))
-                  b.addView(tb("\u2605") { toggleFavPanel() }, LinearLayout.LayoutParams(-2, -1))
-                  b.addView(kbBtn, LinearLayout.LayoutParams(-2, -1))
-                  b.addView(alphaBtn, LinearLayout.LayoutParams(-2, -1))
-                  b.addView(tb("\u2212") { minimize() }, LinearLayout.LayoutParams(-2, -1))
-                  b.addView(tb("\u2715") { closeWindow() }, LinearLayout.LayoutParams(-2, -1))
+                      else web?.let { w ->
+                          // Bila video sedang layar penuh di dalam jendela, tombol kembali keluar dari layar penuh dulu
+                          w.evaluateJavascript("(window.__fswExit&&window.__fswExit())||false") { r ->
+                              if (r != "true" && w.canGoBack()) w.goBack()
+                          }
+                      }
+                  }, topLp())
+                  b.addView(navBtn("\u22EE") { toggleMenu() }, topLp())
+                  b.addView(navBtn("\u27F3") { web?.reload() }, topLp())
+                  // Ruang tengah diisi: alamat/cari dan daftar tab (menggeser jendela lewat \u2261 di bilah bawah)
+                  b.addView(navBtn("\uD83D\uDD0E") { toggleUrlBar() }, topLp())
+                  b.addView(navBtn("\uD83D\uDDC2") { toggleTabs() }, topLp())
+                  kbBtn.setPadding(0, 0, 0, 0)
+                  kbBtn.textSize = 15f
+                  alphaBtn.setPadding(0, 0, 0, 0)
+                  alphaBtn.textSize = 18f
+                  b.addView(navBtn("\u2605") { toggleFavPanel() }, topLp())
+                  b.addView(kbBtn, topLp())
+                  b.addView(alphaBtn, topLp())
+                  b.addView(navBtn("\u2212") { minimize() }, topLp())
+                  b.addView(navBtn("\u2715") { closeWindow() }, topLp())
                   r.addView(b, FrameLayout.LayoutParams(-1, dp(40)))
 
                   // Bilah bawah: kunci, klik tembus, geser (\u2261) dan pegangan ubah ukuran (\u25E2).
@@ -2958,7 +3053,6 @@ jobs:
                   }
 
                   title.setOnTouchListener(dragTouch)
-                  topSpacer.setOnTouchListener(dragTouch)
 
                   var sw = 0; var sh = 0; var rx = 0f; var ry = 0f
                   hd.setOnTouchListener { _, e ->
