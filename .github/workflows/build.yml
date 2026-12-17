@@ -100,7 +100,7 @@ jobs:
               <application
                   android:label="Web Melayang"
                   android:icon="@android:drawable/ic_menu_view"
-                  android:theme="@android:style/Theme.DeviceDefault.Light"
+                  android:theme="@android:style/Theme.DeviceDefault.Light.NoActionBar"
                   android:usesCleartextTraffic="true">
 
                   <activity
@@ -997,6 +997,7 @@ jobs:
               private var customView: View? = null
               private var customCb: WebChromeClient.CustomViewCallback? = null
               private var savedFull = IntArray(4)
+              private var fullInWin = false
               private var savedNormal = IntArray(4)
               private var videoMode = false
               private var videoSaved = IntArray(2)
@@ -1056,7 +1057,11 @@ jobs:
                     document.documentElement.appendChild(css);
                     setInterval(function(){
                       var v = document.querySelector('video');
-                      if (document.querySelector('.ad-showing') && v && isFinite(v.duration) && v.duration > 0) {
+                      // Lompati iklan saja: hanya video pendek (iklan) dan hanya bila overlay iklan benar-benar ada.
+                      // Sebelumnya video utama bisa ikut dilompatkan ke akhir sehingga terlihat berhenti sendiri.
+                      var adUi = document.querySelector('.ytp-ad-player-overlay,.ytp-ad-text,.ytp-ad-preview-container,.ytp-ad-skip-button-container,.ytp-ad-simple-ad-badge');
+                      if (adUi && document.querySelector('.ad-showing') && v && isFinite(v.duration) &&
+                          v.duration > 0 && v.duration < 180 && v.currentTime < v.duration - 0.5) {
                         v.currentTime = v.duration;
                       }
                       var s = document.querySelector('.ytp-ad-skip-button,.ytp-skip-ad-button,.ytp-ad-skip-button-modern,.videoAdUiSkipButton');
@@ -1208,6 +1213,47 @@ jobs:
                   })();
               """
 
+              // Menjaga video tetap jalan: halaman dianggap selalu terlihat, penanda aktivitas YouTube diperbarui,
+              // dialog "lanjutkan menonton?" ditutup otomatis, dan jeda yang bukan dari sentuhan pengguna dilanjutkan.
+              private val keepAliveScript = """
+                  (function(){
+                    if (window.__ka) return;
+                    window.__ka = 1;
+                    try {
+                      Object.defineProperty(document, 'hidden', {get: function(){ return false; }, configurable: true});
+                      Object.defineProperty(document, 'visibilityState', {get: function(){ return 'visible'; }, configurable: true});
+                      document.addEventListener('visibilitychange', function(e){ e.stopImmediatePropagation(); }, true);
+                    } catch (e) {}
+                    var last = 0, tries = 0, tStart = 0;
+                    ['pointerdown','touchstart','mousedown','click','keydown'].forEach(function(n){
+                      document.addEventListener(n, function(){ last = Date.now(); }, true);
+                    });
+                    document.addEventListener('pause', function(e){
+                      var v = e.target;
+                      if (!__RESUME__ || !v || v.tagName !== 'VIDEO') return;
+                      if (v.ended || v.seeking || Date.now() - last < 3000) return;
+                      if (v.duration && v.currentTime >= v.duration - 0.5) return;
+                      var now = Date.now();
+                      if (now - tStart > 15000) { tStart = now; tries = 0; }
+                      if (tries++ >= 3) return;
+                      setTimeout(function(){
+                        if (v.paused && !v.ended) { var p = v.play(); if (p && p.catch) p.catch(function(){}); }
+                      }, 400);
+                    }, true);
+                    setInterval(function(){
+                      window._lact = Date.now();
+                      var d = document.querySelector('yt-confirm-dialog-renderer,ytm-confirm-dialog-renderer,ytd-confirm-dialog-renderer');
+                      if (d && /still watching|continue watching|lanjutkan menonton|masih menonton/i.test(d.textContent || '')) {
+                        var b = d.querySelector('#confirm-button button,#confirm-button,button');
+                        if (b) b.click();
+                      }
+                    }, 3000);
+                  })();
+              """
+
+              private fun keepAliveJs(): String =
+                  keepAliveScript.replace("__RESUME__", prefs.getBoolean("autoresume", true).toString())
+
               private val videoScript = """
                   (function(){
                     if (window.__vd) return;
@@ -1334,6 +1380,7 @@ jobs:
                   (root as? ShapeFrame)?.shape = s
                   val pad = if (s == "square") 0 else dp(8)
                   bar?.setPadding(pad, 0, pad, 0)
+                  handle?.setPadding(pad, 0, pad, 0)
               }
 
               private fun applyScale() {
@@ -1567,7 +1614,7 @@ jobs:
               }
 
               private fun cycleWindowSize() {
-                  if (minimized || customView != null || videoMode) {
+                  if (minimized || (customView != null && !fullInWin) || videoMode) {
                       toast("Keluar dari mode video / layar penuh dulu")
                       return
                   }
@@ -1646,6 +1693,166 @@ jobs:
                   prefs.edit().remove("hist").apply()
                   web?.reload()
                   toast("Data situs dihapus")
+              }
+
+              // ---------- Keyboard hanya untuk kolom isian ----------
+
+              private fun checkEditable(w: WebView) {
+                  if (clickThrough || w !== web) return
+                  val js = "(function(){var a=document.activeElement;return !!(a&&(a.isContentEditable||a.tagName==='TEXTAREA'||" +
+                      "a.tagName==='SELECT'||(a.tagName==='INPUT'&&!/^(button|submit|checkbox|radio|range|reset|image|file|color)$/i.test(a.type))))})()"
+                  w.evaluateJavascript(js) { r ->
+                      if (r == "true") {
+                          setFocusable(true)
+                          w.postDelayed({ showIme(w) }, 200)
+                      } else if ((lp.flags and WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE) == 0) {
+                          hideIme()
+                      }
+                  }
+              }
+
+              // ---------- Baris panel dengan tombol X, data situs, kontrol video ----------
+
+              private fun panelRowX(box: LinearLayout, label: String, onClick: () -> Unit, onDelete: () -> Unit) {
+                  val row = LinearLayout(this).apply { gravity = Gravity.CENTER_VERTICAL }
+                  val lb = TextView(this).apply {
+                      text = label
+                      textSize = 15f
+                      setTextColor(Color.parseColor("#3E2723"))
+                      setPadding(dp(14), dp(10), dp(6), dp(10))
+                      setOnClickListener { onClick() }
+                  }
+                  val x = TextView(this).apply {
+                      text = "\u2715"
+                      textSize = 16f
+                      setTextColor(Color.parseColor("#B71C1C"))
+                      gravity = Gravity.CENTER
+                      setPadding(dp(16), dp(10), dp(16), dp(10))
+                      setOnClickListener { onDelete() }
+                  }
+                  row.addView(lb, LinearLayout.LayoutParams(0, -2, 1f))
+                  row.addView(x, LinearLayout.LayoutParams(-2, -2))
+                  box.addView(row)
+              }
+
+              private fun siteHosts(): List<String> {
+                  val l = LinkedHashSet<String>()
+                  for (t in tabs) {
+                      val h = FavIcons.host(t.web.url ?: "")
+                      if (h.isNotBlank()) l.add(h)
+                  }
+                  for (u in history()) {
+                      val h = FavIcons.host(u)
+                      if (h.isNotBlank()) l.add(h)
+                  }
+                  return l.toList()
+              }
+
+              private fun toggleSites(): Unit = showPanel("sites") { box ->
+                  panelRow(box, "\uD83D\uDDD1  Hapus SEMUA data situs") {
+                      hidePanel()
+                      confirmClearData()
+                  }
+                  val hosts = siteHosts()
+                  if (hosts.isEmpty()) panelRow(box, "Belum ada situs tersimpan") {}
+                  for (h in hosts) {
+                      panelRowX(box, h, {
+                          hidePanel()
+                          loadTarget("https://" + h)
+                      }) {
+                          clearHostData(h)
+                          hidePanel()
+                          toggleSites()
+                      }
+                  }
+              }
+
+              private fun clearHostData(host: String) {
+                  val cm = CookieManager.getInstance()
+                  val parts = host.split(".")
+                  val domains = ArrayList<String>()
+                  for (i in 0 until parts.size - 1) domains.add(parts.drop(i).joinToString("."))
+                  for (scheme in listOf("https://", "http://")) {
+                      val url = scheme + host
+                      val raw = cm.getCookie(url) ?: continue
+                      for (c in raw.split(";")) {
+                          val name = c.substringBefore("=").trim()
+                          if (name.isEmpty()) continue
+                          cm.setCookie(url, name + "=; Max-Age=0; Path=/")
+                          for (d in domains) {
+                              cm.setCookie(url, name + "=; Max-Age=0; Path=/; Domain=" + d)
+                              cm.setCookie(url, name + "=; Max-Age=0; Path=/; Domain=." + d)
+                          }
+                      }
+                  }
+                  cm.flush()
+                  val ws = android.webkit.WebStorage.getInstance()
+                  ws.deleteOrigin("https://" + host)
+                  ws.deleteOrigin("http://" + host)
+                  prefs.edit().putString("hist", history().filter { FavIcons.host(it) != host }.joinToString("\n")).apply()
+                  toast("Data " + host + " dihapus")
+              }
+
+              private fun cycleVideoSpeed() {
+                  val steps = floatArrayOf(0.75f, 1f, 1.25f, 1.5f, 2f)
+                  val c = prefs.getFloat("vrate", 1f)
+                  val n = steps.firstOrNull { it > c + 0.01f } ?: steps[0]
+                  prefs.edit().putFloat("vrate", n).apply()
+                  web?.evaluateJavascript("document.querySelectorAll('video').forEach(function(v){v.playbackRate=" + n + ";});", null)
+                  toast("Kecepatan video: " + n + "x")
+              }
+
+              private fun toggleVideoLoop() {
+                  web?.evaluateJavascript(
+                      "(function(){var v=document.querySelector('video');if(!v)return 'none';v.loop=!v.loop;return v.loop?'on':'off';})()"
+                  ) { r ->
+                      toast(when (r) {
+                          "\"on\"" -> "Ulangi video: aktif"
+                          "\"off\"" -> "Ulangi video: mati"
+                          else -> "Tidak ada video di halaman"
+                      })
+                  }
+              }
+
+              private fun toggleVideoMute() {
+                  web?.evaluateJavascript(
+                      "(function(){var vs=document.querySelectorAll('video');if(!vs.length)return 'none';var m=!vs[0].muted;" +
+                          "vs.forEach(function(v){v.muted=m;});return m?'on':'off';})()"
+                  ) { r ->
+                      toast(when (r) {
+                          "\"on\"" -> "Video dibisukan"
+                          "\"off\"" -> "Suara video aktif"
+                          else -> "Tidak ada video di halaman"
+                      })
+                  }
+              }
+
+              private fun toggleSaveImages() {
+                  val on = !prefs.getBoolean("noimg", false)
+                  prefs.edit().putBoolean("noimg", on).apply()
+                  for (t in tabs) t.web.settings.blockNetworkImage = on
+                  web?.reload()
+                  toast(if (on) "Hemat data: gambar dimatikan" else "Gambar diaktifkan")
+              }
+
+              private fun addCurrentToFavs() {
+                  val u = web?.url ?: return
+                  if (!(u.startsWith("http://") || u.startsWith("https://"))) return
+                  val l = favsList().toMutableList()
+                  if (l.contains(u)) {
+                      toast("Sudah ada di favorit")
+                      return
+                  }
+                  l.add(u)
+                  prefs.edit().putString("favs", l.joinToString("\n")).apply()
+                  toast("Disimpan ke favorit")
+              }
+
+              private fun toggleKeepScreenOn() {
+                  val on = (lp.flags and WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON) == 0
+                  setFlag(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON, on)
+                  update()
+                  toast(if (on) "Layar tetap menyala" else "Layar boleh mati")
               }
 
               // ---------- Aksesibilitas (tombol sistem) ----------
@@ -2012,7 +2219,7 @@ jobs:
                   }
               }
 
-              private fun toggleHistory() = showPanel("hist") { box ->
+              private fun toggleHistory(): Unit = showPanel("hist") { box ->
                   val h = history()
                   panelRow(box, "\uD83D\uDDD1  Hapus semua riwayat") {
                       prefs.edit().remove("hist").apply()
@@ -2020,9 +2227,13 @@ jobs:
                   }
                   if (h.isEmpty()) panelRow(box, "Riwayat kosong") {}
                   for (u in h.take(60)) {
-                      panelRow(box, u.removePrefix("https://").removePrefix("http://").take(80)) {
+                      panelRowX(box, u.removePrefix("https://").removePrefix("http://").take(80), {
                           hidePanel()
                           loadTarget(u)
+                      }) {
+                          prefs.edit().putString("hist", history().filter { it != u }.joinToString("\n")).apply()
+                          hidePanel()
+                          toggleHistory()
                       }
                   }
               }
@@ -2096,19 +2307,34 @@ jobs:
                   }
                   item("\uD83D\uDD20  Ukuran teks situs: " + textZoomOf(web) + "%") { cycleTextZoom() }
                   item("\u2922  Ukuran jendela: " + sizeNames[prefs.getInt("wsize", 1).coerceIn(0, 3)]) { cycleWindowSize() }
+                  item((if ((lp.flags and WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON) != 0) "\uD83D\uDCA1  Izinkan layar mati" else "\uD83D\uDCA1  Jaga layar tetap menyala")) {
+                      toggleKeepScreenOn()
+                  }
+                  item("\u2B50  Simpan halaman ke favorit") { addCurrentToFavs() }
+                  panelRow(box, "\u2014 Video \u2014") {}
                   item(if (videoMode) "\uD83C\uDF9E  Keluar mode video 16:9" else "\uD83C\uDF9E  Mode video 16:9") {
                       if (videoMode) exitVideoMode() else enterVideoMode()
                   }
+                  item("\u26F6  Layar penuh video: " + (if (prefs.getBoolean("fullinwin", false)) "di dalam jendela" else "seluruh layar")) {
+                      val on = !prefs.getBoolean("fullinwin", false)
+                      prefs.edit().putBoolean("fullinwin", on).apply()
+                      toast(if (on) "Layar penuh video hanya mengisi jendela melayang" else "Layar penuh video mengisi seluruh layar")
+                  }
+                  item("\u23E9  Kecepatan video: " + prefs.getFloat("vrate", 1f) + "x") { cycleVideoSpeed() }
+                  item("\uD83D\uDD01  Ulangi video (loop)") { toggleVideoLoop() }
+                  item("\uD83D\uDD07  Bisukan / aktifkan suara video") { toggleVideoMute() }
+                  item((if (prefs.getBoolean("autoresume", true)) "\u23F8  Matikan" else "\u25B6  Nyalakan") + " lanjut otomatis bila video terjeda sendiri") {
+                      prefs.edit().putBoolean("autoresume", !prefs.getBoolean("autoresume", true)).apply()
+                      toast("Berlaku di halaman yang dimuat berikutnya")
+                  }
                   panelRow(box, "\u2014 Privasi & data \u2014") {}
                   item("\uD83D\uDD58  Riwayat") { toggleHistory() }
+                  item((if (prefs.getBoolean("noimg", false)) "\uD83D\uDDBC  Nyalakan gambar" else "\uD83D\uDCC9  Hemat data (matikan gambar)")) { toggleSaveImages() }
                   item((if (prefs.getBoolean("adblock", true)) "\uD83D\uDEAB  Matikan" else "\uD83D\uDEE1  Nyalakan") + " blokir iklan & popup") {
                       prefs.edit().putBoolean("adblock", !prefs.getBoolean("adblock", true)).apply()
                       web?.reload()
                   }
-                  panelRow(box, "\uD83D\uDDD1  Hapus data situs (cookie, cache)") {
-                      hidePanel()
-                      confirmClearData()
-                  }
+                  item("\uD83D\uDDD1  Data situs (hapus satu per satu)") { toggleSites() }
                   panelRow(box, "\u2014 Tombol sistem (aksesibilitas) \u2014") {}
                   item("\u25C0  Kembali (sistem)") { sys(AccSvc.GLOBAL_ACTION_BACK) }
                   item("\u2302  Layar utama") { sys(AccSvc.GLOBAL_ACTION_HOME) }
@@ -2186,7 +2412,7 @@ jobs:
               }
 
               private fun savePos() {
-                  if (minimized || customView != null || videoMode) return
+                  if (minimized || (customView != null && !fullInWin) || videoMode) return
                   prefs.edit()
                       .putInt("x", lp.x).putInt("y", lp.y)
                       .putInt("w", lp.width).putInt("h", lp.height)
@@ -2249,6 +2475,16 @@ jobs:
                   }
                   customView = v
                   customCb = cb
+                  if (prefs.getBoolean("fullinwin", false)) {
+                      // Layar penuh hanya di dalam jendela melayang: bilah atas & bawah tetap bisa dipakai
+                      fullInWin = true
+                      root?.addView(v, FrameLayout.LayoutParams(-1, -1).apply {
+                          topMargin = dp(40)
+                          bottomMargin = dp(36)
+                      })
+                      return
+                  }
+                  fullInWin = false
                   root?.addView(v, FrameLayout.LayoutParams(-1, -1))
                   savedFull = intArrayOf(lp.x, lp.y, lp.width, lp.height)
                   lp.x = 0
@@ -2266,6 +2502,10 @@ jobs:
                   val cb = customCb
                   customCb = null
                   cb?.onCustomViewHidden()
+                  if (fullInWin) {
+                      fullInWin = false
+                      return
+                  }
                   lp.x = savedFull[0]
                   lp.y = savedFull[1]
                   lp.width = savedFull[2]
@@ -2332,7 +2572,9 @@ jobs:
 
               @SuppressLint("SetJavaScriptEnabled", "ClickableViewAccessibility")
               private fun makeWebView(): WebView {
-                  var needIme = false
+                  var downX = 0f
+                  var downY = 0f
+                  var downT = 0L
                   val w = WebView(this)
                   w.apply {
                       settings.javaScriptEnabled = true
@@ -2346,6 +2588,7 @@ jobs:
                       settings.setSupportMultipleWindows(true)
                       settings.javaScriptCanOpenWindowsAutomatically = true
                       settings.setGeolocationEnabled(true)
+                      settings.blockNetworkImage = prefs.getBoolean("noimg", false)
                       if (prefs.getBoolean("desktop", false)) settings.userAgentString = desktopUa()
                       CookieManager.getInstance().setAcceptCookie(true)
                       CookieManager.getInstance().setAcceptThirdPartyCookies(this, true)
@@ -2355,14 +2598,18 @@ jobs:
                           if (w === web) findInfo?.text = if (total == 0) "0/0" else ("" + (active + 1) + "/" + total)
                       }
                       setOnTouchListener { v, e ->
+                          // Keyboard hanya muncul bila yang DIKETUK adalah kolom isian.
+                          // Menggeser, menggulir, atau mengetuk tautan tidak lagi memunculkannya.
                           if (!clickThrough) {
-                              if (e.action == MotionEvent.ACTION_DOWN && (lp.flags and WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE) != 0) {
-                                  this@FloatService.setFocusable(true)
-                                  needIme = true
+                              if (e.action == MotionEvent.ACTION_DOWN) {
+                                  downX = e.rawX
+                                  downY = e.rawY
+                                  downT = SystemClock.uptimeMillis()
                               }
-                              if (e.action == MotionEvent.ACTION_UP && needIme) {
-                                  needIme = false
-                                  v.postDelayed({ showIme(v) }, 300)
+                              if (e.action == MotionEvent.ACTION_UP) {
+                                  val tap = abs(e.rawX - downX) < dp(10) && abs(e.rawY - downY) < dp(10) &&
+                                      SystemClock.uptimeMillis() - downT < 600
+                                  if (tap) v.postDelayed({ checkEditable(w) }, 150)
                               }
                           }
                           false
@@ -2414,6 +2661,7 @@ jobs:
                               }
                               if (prefs.getBoolean("dark", false)) view?.evaluateJavascript(darkJs(true), null)
                               view?.evaluateJavascript(videoScript, null)
+                              if (!wa) view?.evaluateJavascript(keepAliveJs(), null)
                               if (view === web) {
                                   updateUrlBar(url)
                                   setProgress(100)
@@ -2546,7 +2794,7 @@ jobs:
                   val holder = FrameLayout(this)
                   r.addView(holder, FrameLayout.LayoutParams(-1, -1).apply {
                       topMargin = dp(40)
-                      bottomMargin = dp(22)
+                      bottomMargin = dp(36)
                   })
                   webHolder = holder
                   r.setOnTouchListener { _, e ->
@@ -2616,26 +2864,35 @@ jobs:
                   }, LinearLayout.LayoutParams(-2, -1))
                   b.addView(navBtn("\u22EE") { toggleMenu() }, LinearLayout.LayoutParams(-2, -1))
                   b.addView(navBtn("\u27F3") { web?.reload() }, LinearLayout.LayoutParams(-2, -1))
-                  b.addView(title, LinearLayout.LayoutParams(0, -1, 1f))
+                  // Ruang kosong di tengah bilah atas: tetap bisa dipakai untuk menggeser jendela
+                  val topSpacer = View(this)
+                  b.addView(topSpacer, LinearLayout.LayoutParams(0, -1, 1f))
                   b.addView(tb("\u2605") { toggleFavPanel() }, LinearLayout.LayoutParams(-2, -1))
                   b.addView(kbBtn, LinearLayout.LayoutParams(-2, -1))
-                  b.addView(passBtn, LinearLayout.LayoutParams(-2, -1))
                   b.addView(alphaBtn, LinearLayout.LayoutParams(-2, -1))
-                  b.addView(lockBtn, LinearLayout.LayoutParams(-2, -1))
                   b.addView(tb("\u2212") { minimize() }, LinearLayout.LayoutParams(-2, -1))
                   b.addView(tb("\u2715") { closeWindow() }, LinearLayout.LayoutParams(-2, -1))
                   r.addView(b, FrameLayout.LayoutParams(-1, dp(40)))
 
-                  // Pegangan ubah ukuran: strip sempit di bawah WebView, tidak menutupi isi halaman
+                  // Bilah bawah: kunci, klik tembus, geser (\u2261) dan pegangan ubah ukuran (\u25E2).
+                  // Berada di bawah WebView sehingga tidak menutupi isi halaman.
                   val hd = TextView(this).apply {
                       text = "\u25E2"
                       setTextColor(Color.WHITE)
-                      textSize = 12f
-                      gravity = Gravity.END or Gravity.CENTER_VERTICAL
-                      setPadding(0, 0, dp(10), 0)
-                      setBackgroundColor(Color.parseColor("#263238"))
+                      textSize = 20f
+                      gravity = Gravity.CENTER
                   }
-                  r.addView(hd, FrameLayout.LayoutParams(-1, dp(22), Gravity.BOTTOM))
+                  lockBtn.textSize = 18f
+                  passBtn.textSize = 18f
+                  val botBar = LinearLayout(this).apply {
+                      setBackgroundColor(Color.parseColor("#263238"))
+                      gravity = Gravity.CENTER_VERTICAL
+                  }
+                  botBar.addView(lockBtn, LinearLayout.LayoutParams(dp(44), -1))
+                  botBar.addView(passBtn, LinearLayout.LayoutParams(dp(44), -1))
+                  botBar.addView(title, LinearLayout.LayoutParams(0, -1, 1f))
+                  botBar.addView(hd, LinearLayout.LayoutParams(dp(56), -1))
+                  r.addView(botBar, FrameLayout.LayoutParams(-1, dp(36), Gravity.BOTTOM))
                   val fp = android.widget.ScrollView(this).apply {
                       setBackgroundColor(Color.parseColor("#F3E7CB"))
                       visibility = View.GONE
@@ -2644,7 +2901,7 @@ jobs:
                   fp.addView(fl)
                   r.addView(fp, FrameLayout.LayoutParams(-1, -1).apply {
                       topMargin = dp(40)
-                      bottomMargin = dp(22)
+                      bottomMargin = dp(36)
                   })
                   favPanel = fp
                   favListBox = fl
@@ -2665,7 +2922,7 @@ jobs:
                   // Cubit dua jari (di bar atas / pegangan bawah) untuk mengubah ukuran jendela
                   val pinch = ScaleGestureDetector(this, object : ScaleGestureDetector.SimpleOnScaleGestureListener() {
                       override fun onScale(d: ScaleGestureDetector): Boolean {
-                          if (locked || minimized || customView != null) return true
+                          if (locked || minimized || (customView != null && !fullInWin)) return true
                           val sw = resources.displayMetrics.widthPixels
                           val sh = resources.displayMetrics.heightPixels
                           lp.width = (lp.width * d.scaleFactor).toInt().coerceIn(dp(240), sw)
@@ -2682,10 +2939,10 @@ jobs:
                   })
 
                   var sx = 0; var sy = 0; var tx = 0f; var ty = 0f
-                  title.setOnTouchListener { _, e ->
+                  val dragTouch = View.OnTouchListener { _, e ->
                       pinch.onTouchEvent(e)
-                      if (pinch.isInProgress) return@setOnTouchListener true
-                      if (locked) return@setOnTouchListener true
+                      if (pinch.isInProgress) return@OnTouchListener true
+                      if (locked) return@OnTouchListener true
                       when (e.action) {
                           MotionEvent.ACTION_DOWN -> { sx = lp.x; sy = lp.y; tx = e.rawX; ty = e.rawY }
                           MotionEvent.ACTION_MOVE -> {
@@ -2699,6 +2956,9 @@ jobs:
                       }
                       true
                   }
+
+                  title.setOnTouchListener(dragTouch)
+                  topSpacer.setOnTouchListener(dragTouch)
 
                   var sw = 0; var sh = 0; var rx = 0f; var ry = 0f
                   hd.setOnTouchListener { _, e ->
@@ -2749,7 +3009,7 @@ jobs:
                   }
 
                   bar = b
-                  handle = hd
+                  handle = botBar
                   bubble = bb
                   prefs.registerOnSharedPreferenceChangeListener(prefListener)
                   wm?.addView(r, lp)
