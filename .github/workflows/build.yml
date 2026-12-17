@@ -82,6 +82,17 @@ jobs:
               <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
               <uses-permission android:name="android.permission.FOREGROUND_SERVICE_SPECIAL_USE" />
               <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
+              <uses-permission android:name="android.permission.CAMERA" />
+              <uses-permission android:name="android.permission.RECORD_AUDIO" />
+              <uses-permission android:name="android.permission.MODIFY_AUDIO_SETTINGS" />
+              <uses-permission android:name="android.permission.ACCESS_FINE_LOCATION" />
+              <uses-permission android:name="android.permission.ACCESS_COARSE_LOCATION" />
+              <uses-permission android:name="android.permission.FOREGROUND_SERVICE_CAMERA" />
+              <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MICROPHONE" />
+              <uses-permission android:name="android.permission.FOREGROUND_SERVICE_LOCATION" />
+              <uses-feature android:name="android.hardware.camera" android:required="false" />
+              <uses-feature android:name="android.hardware.microphone" android:required="false" />
+              <uses-feature android:name="android.hardware.location" android:required="false" />
               <uses-permission
                   android:name="android.permission.WRITE_EXTERNAL_STORAGE"
                   android:maxSdkVersion="28" />
@@ -122,6 +133,26 @@ jobs:
                   </activity>
 
                   <activity
+                      android:name=".PermActivity"
+                      android:exported="false"
+                      android:excludeFromRecents="true"
+                      android:taskAffinity=""
+                      android:theme="@android:style/Theme.Translucent.NoTitleBar" />
+
+                  <service
+                      android:name=".FloatAccessService"
+                      android:exported="true"
+                      android:label="Web Melayang - Tombol sistem"
+                      android:permission="android.permission.BIND_ACCESSIBILITY_SERVICE">
+                      <intent-filter>
+                          <action android:name="android.accessibilityservice.AccessibilityService" />
+                      </intent-filter>
+                      <meta-data
+                          android:name="android.accessibilityservice"
+                          android:resource="@xml/accessibility_service_config" />
+                  </service>
+
+                  <activity
                       android:name=".PickerActivity"
                       android:exported="false"
                       android:excludeFromRecents="true"
@@ -131,7 +162,7 @@ jobs:
                   <service
                       android:name=".FloatService"
                       android:exported="false"
-                      android:foregroundServiceType="specialUse">
+                      android:foregroundServiceType="specialUse|camera|microphone|location">
                       <property
                           android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE"
                           android:value="floating_browser" />
@@ -148,8 +179,26 @@ jobs:
               </application>
           </manifest>
           EOF_FILE_4
+          mkdir -p app/src/main/res/xml
+          cat > app/src/main/res/xml/accessibility_service_config.xml <<'EOF_FILE_5'
+          <?xml version="1.0" encoding="utf-8"?>
+          <accessibility-service xmlns:android="http://schemas.android.com/apk/res/android"
+              android:accessibilityEventTypes="typeWindowStateChanged"
+              android:accessibilityFeedbackType="feedbackGeneric"
+              android:accessibilityFlags="flagDefault"
+              android:canRetrieveWindowContent="false"
+              android:description="@string/access_desc"
+              android:notificationTimeout="200" />
+          EOF_FILE_5
+          mkdir -p app/src/main/res/values
+          cat > app/src/main/res/values/strings.xml <<'EOF_FILE_6'
+          <?xml version="1.0" encoding="utf-8"?>
+          <resources>
+              <string name="access_desc">Dipakai hanya untuk tombol sistem (kembali, layar utama, aplikasi terbaru, notifikasi, tangkapan layar) dari menu jendela mengambang Web Melayang. Tidak membaca isi layar.</string>
+          </resources>
+          EOF_FILE_6
           mkdir -p app/src/main/java/com/example/floatweb
-          cat > app/src/main/java/com/example/floatweb/MainActivity.kt <<'EOF_FILE_5'
+          cat > app/src/main/java/com/example/floatweb/MainActivity.kt <<'EOF_FILE_7'
           package com.example.floatweb
 
           import android.app.Activity
@@ -184,6 +233,10 @@ jobs:
           import android.widget.RadioButton
           import android.widget.RadioGroup
           import android.view.View
+          import android.content.ClipData
+          import android.content.ClipboardManager
+          import android.text.Editable
+          import android.text.TextWatcher
 
           class MainActivity : Activity() {
 
@@ -274,6 +327,7 @@ jobs:
               private lateinit var homeView: View
               private lateinit var settingsView: View
               private var inSettings = false
+              private lateinit var accStatus: TextView
 
               private fun showHome() {
                   inSettings = false
@@ -410,6 +464,83 @@ jobs:
                       text = "Favorit (ketuk untuk buka, tahan untuk hapus)"
                       setPadding(0, pad / 2, 0, pad / 4)
                   }
+                  val bgBox = CheckBox(this).apply {
+                      text = "Audio tetap jalan saat jendela diminimalkan"
+                      isChecked = prefs.getBoolean("bgaudio", true)
+                      setOnCheckedChangeListener { _, on -> prefs.edit().putBoolean("bgaudio", on).apply() }
+                  }
+                  val autoVidBox = CheckBox(this).apply {
+                      text = "Jendela otomatis 16:9 saat video diputar"
+                      isChecked = prefs.getBoolean("autovideo", false)
+                      setOnCheckedChangeListener { _, on -> prefs.edit().putBoolean("autovideo", on).apply() }
+                  }
+                  val darkBox = CheckBox(this).apply {
+                      text = "Mode gelap paksa (semua situs)"
+                      isChecked = prefs.getBoolean("dark", false)
+                      setOnCheckedChangeListener { _, on -> prefs.edit().putBoolean("dark", on).apply() }
+                  }
+                  val adCustomTitle = TextView(this).apply {
+                      text = "Host iklan tambahan untuk diblokir (satu per baris, contoh: ads.contoh.com)"
+                      setPadding(0, pad / 2, 0, 0)
+                  }
+                  val adCustom = EditText(this).apply {
+                      setText(prefs.getString("adcustom", ""))
+                      minLines = 3
+                      gravity = Gravity.TOP
+                      addTextChangedListener(object : TextWatcher {
+                          override fun beforeTextChanged(s: CharSequence?, st: Int, c: Int, a: Int) {}
+                          override fun onTextChanged(s: CharSequence?, st: Int, b: Int, c: Int) {}
+                          override fun afterTextChanged(s: Editable?) {
+                              prefs.edit().putString("adcustom", s?.toString() ?: "").apply()
+                          }
+                      })
+                  }
+                  val permBtn = Button(this).apply { text = "Izinkan kamera, mikrofon & lokasi" }
+                  permBtn.setOnClickListener {
+                      requestPermissions(
+                          arrayOf(
+                              "android.permission.CAMERA",
+                              "android.permission.RECORD_AUDIO",
+                              "android.permission.ACCESS_FINE_LOCATION"
+                          ), 2
+                      )
+                  }
+                  val accTitle = TextView(this).apply {
+                      text = "Aksesibilitas (tombol sistem: kembali, layar utama, terbaru, notifikasi, tangkapan layar)"
+                      setPadding(0, pad / 2, 0, 0)
+                  }
+                  accStatus = TextView(this).apply { text = accText() }
+                  val accBtn = Button(this).apply { text = "Buka pengaturan aksesibilitas" }
+                  accBtn.setOnClickListener {
+                      try {
+                          startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS))
+                      } catch (e: Exception) {
+                          Toast.makeText(this@MainActivity, "Tidak bisa membuka pengaturan aksesibilitas", Toast.LENGTH_LONG).show()
+                      }
+                  }
+                  val expBtn = Button(this).apply { text = "Ekspor favorit (salin ke clipboard)" }
+                  expBtn.setOnClickListener {
+                      val cm = getSystemService(CLIPBOARD_SERVICE) as ClipboardManager
+                      cm.setPrimaryClip(ClipData.newPlainText("favorit", favs().joinToString("\n")))
+                      Toast.makeText(this, "Favorit disalin ke clipboard", Toast.LENGTH_SHORT).show()
+                  }
+                  val impBtn = Button(this).apply { text = "Impor favorit (dari clipboard)" }
+                  impBtn.setOnClickListener {
+                      val cm = getSystemService(CLIPBOARD_SERVICE) as ClipboardManager
+                      val t = cm.primaryClip?.getItemAt(0)?.coerceToText(this)?.toString() ?: ""
+                      val list = favs().toMutableList()
+                      var added = 0
+                      for (line in t.split("\n")) {
+                          val u = line.trim()
+                          if ((u.startsWith("http://") || u.startsWith("https://")) && !list.contains(u)) {
+                              list.add(u)
+                              added++
+                          }
+                      }
+                      prefs.edit().putString("favs", list.joinToString("\n")).apply()
+                      refreshFavs()
+                      Toast.makeText(this, "Favorit ditambahkan: " + added, Toast.LENGTH_SHORT).show()
+                  }
                   favBox = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
 
                   start.setOnClickListener { launch(input.text.toString()) }
@@ -443,7 +574,7 @@ jobs:
                       orientation = LinearLayout.VERTICAL
                       setPadding(pad, pad, pad, pad)
                   }
-                  for (v in listOf<View>(back, stop, htmlBtn, waBtn, waLabel, waGroup, waBubbleBox, lowBox, adBox, deskBox, fpsTitle, fpsSpin, scaleTitle, scaleSpin)) sl.addView(v)
+                  for (v in listOf<View>(back, stop, htmlBtn, waBtn, waLabel, waGroup, waBubbleBox, lowBox, adBox, deskBox, fpsTitle, fpsSpin, scaleTitle, scaleSpin, bgBox, autoVidBox, darkBox, adCustomTitle, adCustom, permBtn, accTitle, accStatus, accBtn, expBtn, impBtn)) sl.addView(v)
                   for (v in shapeViews()) sl.addView(v)
                   sl.setBackgroundColor(paper)
                   styleTree(sl)
@@ -602,8 +733,42 @@ jobs:
                               b.setCompoundDrawablesRelative(d, null, null, null)
                           }
                       }
-                      favBox.addView(b)
+                      val row = LinearLayout(this).apply { gravity = Gravity.CENTER_VERTICAL }
+                      row.addView(b, LinearLayout.LayoutParams(0, -2, 1f))
+                      for ((lbl, dir) in listOf("\u25B2" to -1, "\u25BC" to 1)) {
+                          val m = Button(this).apply {
+                              text = lbl
+                              vintageBtn(this)
+                              setOnClickListener { moveFav(url, dir) }
+                          }
+                          row.addView(m, LinearLayout.LayoutParams(dp(44), -2).apply { setMargins(dp(4), 0, 0, 0) })
+                      }
+                      favBox.addView(row)
                   }
+              }
+
+              private fun moveFav(url: String, dir: Int) {
+                  val l = favs().toMutableList()
+                  val i = l.indexOf(url)
+                  val j = i + dir
+                  if (i < 0 || j < 0 || j >= l.size) return
+                  java.util.Collections.swap(l, i, j)
+                  prefs.edit().putString("favs", l.joinToString("\n")).apply()
+                  refreshFavs()
+              }
+
+              private fun accEnabled(): Boolean {
+                  val s = Settings.Secure.getString(contentResolver, Settings.Secure.ENABLED_ACCESSIBILITY_SERVICES) ?: return false
+                  return s.contains(packageName + "/") && s.contains("FloatAccessService")
+              }
+
+              private fun accText(): String =
+                  if (accEnabled()) "Status: aktif"
+                  else "Status: belum aktif. Di Android 13+ untuk aplikasi di luar Play Store: Info aplikasi > menu titik tiga > Izinkan setelan terbatas, lalu aktifkan di aksesibilitas."
+
+              override fun onResume() {
+                  super.onResume()
+                  if (::accStatus.isInitialized) accStatus.text = accText()
               }
 
               private fun launch(raw: String) {
@@ -702,11 +867,13 @@ jobs:
                   return "https://www.google.com/search?q=" + Uri.encode(t)
               }
           }
-          EOF_FILE_5
+          EOF_FILE_7
           mkdir -p app/src/main/java/com/example/floatweb
-          cat > app/src/main/java/com/example/floatweb/FloatService.kt <<'EOF_FILE_6'
+          cat > app/src/main/java/com/example/floatweb/FloatService.kt <<'EOF_FILE_8'
           package com.example.floatweb
 
+          import android.Manifest
+          import android.accessibilityservice.AccessibilityService as AccSvc
           import android.annotation.SuppressLint
           import android.app.DownloadManager
           import android.app.Notification
@@ -714,9 +881,12 @@ jobs:
           import android.app.NotificationManager
           import android.app.PendingIntent
           import android.app.Service
+          import android.content.ClipboardManager
+          import android.content.ContentValues
           import android.content.Context
           import android.content.Intent
           import android.content.SharedPreferences
+          import android.content.pm.PackageManager
           import android.content.pm.ServiceInfo
           import android.graphics.Bitmap
           import android.graphics.Color
@@ -725,20 +895,35 @@ jobs:
           import android.net.Uri
           import android.os.Build
           import android.os.Environment
+          import android.os.Handler
           import android.os.IBinder
+          import android.os.Looper
+          import android.os.SystemClock
+          import android.provider.MediaStore
+          import android.provider.Settings
+          import android.util.Base64
           import android.view.Gravity
           import android.view.MotionEvent
+          import android.view.ScaleGestureDetector
           import android.view.View
           import android.view.WindowManager
+          import android.view.inputmethod.EditorInfo
           import android.view.inputmethod.InputMethodManager
           import android.webkit.CookieManager
+          import android.webkit.GeolocationPermissions
+          import android.webkit.JavascriptInterface
+          import android.webkit.PermissionRequest
           import android.webkit.URLUtil
           import android.webkit.ValueCallback
           import android.webkit.WebChromeClient
+          import android.webkit.WebResourceError
           import android.webkit.WebResourceRequest
           import android.webkit.WebResourceResponse
           import android.webkit.WebView
           import android.webkit.WebViewClient
+          import android.widget.ArrayAdapter
+          import android.widget.AutoCompleteTextView
+          import android.widget.EditText
           import android.widget.FrameLayout
           import android.widget.LinearLayout
           import android.widget.TextView
@@ -750,15 +935,33 @@ jobs:
 
               companion object {
                   var pendingCb: ValueCallback<Array<Uri>>? = null
+                  var permDone: (() -> Unit)? = null
                   const val DESKTOP_UA = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/140.0.0.0 Safari/537.36"
               }
 
+              private class Tab(val web: WebView, var wa: Boolean = false)
+
+              private val tabs = ArrayList<Tab>()
+              private var cur = 0
+              private val web: WebView? get() = tabs.getOrNull(cur)?.web
+              private var waMode: Boolean
+                  get() = tabs.getOrNull(cur)?.wa ?: false
+                  set(v) { tabs.getOrNull(cur)?.wa = v }
+
+              private val ui = Handler(Looper.getMainLooper())
               private var wm: WindowManager? = null
               private var root: FrameLayout? = null
-              private var web: WebView? = null
+              private var webHolder: FrameLayout? = null
               private var bar: View? = null
               private var handle: View? = null
               private var bubble: View? = null
+              private var progress: View? = null
+              private var urlRow: LinearLayout? = null
+              private var urlEt: AutoCompleteTextView? = null
+              private var findRow: LinearLayout? = null
+              private var findEt: EditText? = null
+              private var findInfo: TextView? = null
+              private var panelKind = ""
               private var shown = false
               private var locked = false
               private var minimized = false
@@ -767,23 +970,58 @@ jobs:
               private var favPanel: android.widget.ScrollView? = null
               private var favListBox: LinearLayout? = null
               private var alphaLevel = 1.0f
-              private var waMode = false
               private var pendingChat: String? = null
               private var customView: View? = null
               private var customCb: WebChromeClient.CustomViewCallback? = null
               private var savedFull = IntArray(4)
               private var savedNormal = IntArray(4)
+              private var videoMode = false
+              private var videoSaved = IntArray(2)
+              private var blobAllowedUntil = 0L
+              private val bridge = Bridge()
               private lateinit var lp: WindowManager.LayoutParams
               private val prefs: SharedPreferences by lazy { getSharedPreferences("web", MODE_PRIVATE) }
 
-              private val adHosts = listOf(
+              inner class Bridge {
+                  @JavascriptInterface
+                  fun saveBlob(dataUrl: String, mime: String, name: String) {
+                      if (SystemClock.uptimeMillis() > blobAllowedUntil) return
+                      blobAllowedUntil = 0L
+                      saveDataUrl(dataUrl, mime, name)
+                  }
+
+                  @JavascriptInterface
+                  fun videoPlay() {
+                      ui.post {
+                          if (prefs.getBoolean("autovideo", false) && !videoMode && !minimized && customView == null) enterVideoMode()
+                      }
+                  }
+              }
+
+              private var adHosts: List<String> = emptyList()
+
+              private fun rebuildAdHosts() {
+                  val extra = (prefs.getString("adcustom", "") ?: "").split("\n")
+                      .map { it.trim().lowercase() }.filter { it.isNotEmpty() }
+                  adHosts = baseAdHosts + extra
+              }
+
+              private val baseAdHosts = listOf(
                   "doubleclick.net", "googlesyndication.com", "googleadservices.com",
                   "adservice.google.com", "2mdn.net", "adnxs.com", "taboola.com",
                   "outbrain.com", "criteo.com", "criteo.net", "rubiconproject.com",
                   "pubmatic.com", "openx.net", "amazon-adsystem.com", "moatads.com",
                   "adsrvr.org", "advertising.com", "popads.net", "exoclick.com",
                   "adsterra.com", "mgid.com", "revcontent.com", "smartadserver.com",
-                  "casalemedia.com", "propellerads.com", "onclickads.net"
+                  "casalemedia.com", "propellerads.com", "onclickads.net",
+                  "googletagservices.com", "adsafeprotected.com", "adform.net", "adcolony.com",
+                  "applovin.com", "unityads.unity3d.com", "inmobi.com", "mopub.com", "smaato.net",
+                  "yieldmo.com", "teads.tv", "sharethrough.com", "triplelift.com", "indexww.com",
+                  "33across.com", "bidswitch.net", "lijit.com", "sovrn.com", "media.net",
+                  "zedo.com", "adition.com", "serving-sys.com", "popcash.net", "clickadu.com",
+                  "juicyads.com", "trafficjunky.net", "adskeeper.com", "adblade.com",
+                  "yllix.com", "hilltopads.net", "bidr.io", "ads-twitter.com", "quantserve.com",
+                  "scorecardresearch.com", "adcash.com", "richaudience.com", "admaster.cc"
               )
 
               private val adScript = """
@@ -791,7 +1029,7 @@ jobs:
                     if (window.__adb) return;
                     window.__adb = 1;
                     var css = document.createElement('style');
-                    css.textContent = 'ins.adsbygoogle,.adsbygoogle,[id^="google_ads"],[id^="div-gpt-ad"],iframe[src*="doubleclick"],iframe[src*="googlesyndication"],.ytp-ad-module,.ytp-ad-overlay-container,.video-ads,ytd-ad-slot-renderer,ytd-display-ad-renderer,ytd-promoted-sparkles-web-renderer,ytm-promoted-sparkles-web-renderer,ytm-companion-ad-renderer{display:none!important}';
+                    css.textContent = 'ins.adsbygoogle,.adsbygoogle,[id^="google_ads"],[id^="div-gpt-ad"],iframe[src*="doubleclick"],iframe[src*="googlesyndication"],.ytp-ad-module,.ytp-ad-overlay-container,.video-ads,ytd-ad-slot-renderer,ytd-display-ad-renderer,ytd-promoted-sparkles-web-renderer,ytm-promoted-sparkles-web-renderer,ytm-companion-ad-renderer,ytm-promoted-video-renderer,ytm-ad-slot-renderer,ytm-statement-banner-renderer,.ad-banner,.ad-container,.adsbox,.sponsored-ad,[data-ad-slot],[data-google-query-id],iframe[id^="google_ads_iframe"],iframe[src*="adservice"]{display:none!important}';
                     document.documentElement.appendChild(css);
                     setInterval(function(){
                       var v = document.querySelector('video');
@@ -936,6 +1174,38 @@ jobs:
               })();
               """
 
+
+              private val spoofScript = """
+                  (function(){
+                    try {
+                      Object.defineProperty(document, 'hidden', {get: function(){ return false; }, configurable: true});
+                      Object.defineProperty(document, 'visibilityState', {get: function(){ return 'visible'; }, configurable: true});
+                      document.addEventListener('visibilitychange', function(e){ e.stopImmediatePropagation(); }, true);
+                    } catch (e) {}
+                  })();
+              """
+
+              private val videoScript = """
+                  (function(){
+                    if (window.__vd) return;
+                    window.__vd = 1;
+                    document.addEventListener('play', function(e){
+                      if (e.target && e.target.tagName === 'VIDEO' && window.FWAndroid) FWAndroid.videoPlay();
+                    }, true);
+                  })();
+              """
+
+              private fun darkJs(on: Boolean): String =
+                  if (on) "(function(){if(document.getElementById('__dk'))return;var s=document.createElement('style');s.id='__dk';" +
+                      "s.textContent='html{filter:invert(1) hue-rotate(180deg)!important;background:#fff}img,video,canvas,picture,iframe{filter:invert(1) hue-rotate(180deg)!important}';" +
+                      "(document.head||document.documentElement).appendChild(s);})();"
+                  else "(function(){var s=document.getElementById('__dk');if(s)s.remove();})();"
+
+              private fun blobJs(url: String, mime: String, name: String): String =
+                  "(function(){var x=new XMLHttpRequest();x.open('GET'," + org.json.JSONObject.quote(url) + ",true);x.responseType='blob';" +
+                      "x.onload=function(){var r=new FileReader();r.onloadend=function(){FWAndroid.saveBlob(r.result," +
+                      org.json.JSONObject.quote(mime) + "," + org.json.JSONObject.quote(name) + ");};r.readAsDataURL(x.response);};x.send();})();"
+
               private fun openChatJs(name: String) {
                   web?.evaluateJavascript("window.__walOpen&&window.__walOpen(" + org.json.JSONObject.quote(name) + ")", null)
               }
@@ -945,8 +1215,13 @@ jobs:
                   if (key == "refw") applyScale()
                   if (key == "shape") applyShape()
                   if (key == "wastyle" && waMode) web?.reload()
+                  if (key == "dark") {
+                      val js = darkJs(prefs.getBoolean("dark", false))
+                      for (t in tabs) t.web.evaluateJavascript(js, null)
+                  }
+                  if (key == "adcustom") rebuildAdHosts()
                   if (key == "desktop") {
-                      applyUa()
+                      for (t in tabs) applyUa(t)
                       web?.reload()
                   }
               }
@@ -955,9 +1230,9 @@ jobs:
 
               private fun waSmart(): Boolean = prefs.getString("wastyle", "smart") != "original"
 
-              private fun fpsJs(): String =
-                  if (waMode) waScript.replace("__LAYOUT__", waSmart().toString()) + scaleJs()
-                  else fpsScript.replace("__FPS__", fps().toString()) + scaleJs()
+              private fun fpsJs(wa: Boolean = waMode): String =
+                  if (wa) waScript.replace("__LAYOUT__", waSmart().toString()) + scaleJs(wa)
+                  else fpsScript.replace("__FPS__", fps().toString()) + scaleJs(wa)
 
               private fun applyFps() {
                   if (!::lp.isInitialized) return
@@ -966,9 +1241,9 @@ jobs:
                   web?.evaluateJavascript("window.__fpsLimit=" + fps() + ";", null)
               }
 
-              private fun applyUa() {
-                  val s = web?.settings ?: return
-                  s.userAgentString = if (waMode || prefs.getBoolean("desktop", false)) DESKTOP_UA else null
+              private fun applyUa(t: Tab? = tabs.getOrNull(cur)) {
+                  val s = t?.web?.settings ?: return
+                  s.userAgentString = if (t.wa || prefs.getBoolean("desktop", false)) DESKTOP_UA else null
               }
 
               private fun setFlag(flag: Int, on: Boolean) {
@@ -1008,9 +1283,9 @@ jobs:
 
               private var lastScaleMs = 0L
 
-              private fun scaleJs(): String {
+              private fun scaleJs(wa: Boolean = waMode): String {
                   var w = prefs.getInt("refw", 360)
-                  if (waMode) {
+                  if (wa) {
                       if (waSmart()) {
                           if (w <= 0 || w > 480) w = 360
                       } else if (w < 640) {
@@ -1040,12 +1315,30 @@ jobs:
               }
 
               private fun scaleTick() {
-                  val now = android.os.SystemClock.uptimeMillis()
+                  val now = SystemClock.uptimeMillis()
                   if (now - lastScaleMs > 250) {
                       lastScaleMs = now
                       applyScale()
                   }
               }
+
+              private fun dp(v: Int) = (v * resources.displayMetrics.density).toInt()
+
+              private fun toast(t: String) {
+                  ui.post { Toast.makeText(this, t, Toast.LENGTH_SHORT).show() }
+              }
+
+              private fun has(p: String) = checkSelfPermission(p) == PackageManager.PERMISSION_GRANTED
+
+              private fun normalizeUrl(raw: String): String {
+                  val t = raw.trim()
+                  if (t.isEmpty()) return "https://www.google.com"
+                  if (t.startsWith("http://") || t.startsWith("https://")) return t
+                  if (!t.contains(" ") && t.contains(".")) return "https://" + t
+                  return "https://www.google.com/search?q=" + Uri.encode(t)
+              }
+
+              private fun tabOf(v: WebView?): Tab? = tabs.firstOrNull { it.web === v }
 
               private fun loadTarget(url: String) {
                   val wa = url.contains("web.whatsapp.com")
@@ -1062,37 +1355,510 @@ jobs:
                   }
               }
 
-              private fun dp(v: Int) = (v * resources.displayMetrics.density).toInt()
+              // ---------- Unduhan ----------
 
-              private fun toggleFavPanel() {
+              private fun saveBytes(name: String, mime: String, bytes: ByteArray) {
+                  if (Build.VERSION.SDK_INT >= 29) {
+                      val v = ContentValues().apply {
+                          put(MediaStore.Downloads.DISPLAY_NAME, name)
+                          put(MediaStore.Downloads.MIME_TYPE, mime)
+                          put(MediaStore.Downloads.IS_PENDING, 1)
+                      }
+                      val uri = contentResolver.insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, v)
+                          ?: throw IllegalStateException("insert gagal")
+                      contentResolver.openOutputStream(uri)?.use { it.write(bytes) }
+                      val done = ContentValues().apply { put(MediaStore.Downloads.IS_PENDING, 0) }
+                      contentResolver.update(uri, done, null, null)
+                  } else {
+                      val dir = Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS)
+                      dir.mkdirs()
+                      java.io.File(dir, name).writeBytes(bytes)
+                  }
+              }
+
+              private fun saveDataUrl(dataUrl: String, mimeIn: String, nameIn: String) {
+                  try {
+                      val comma = dataUrl.indexOf(',')
+                      if (comma < 0) throw IllegalArgumentException("bukan data url")
+                      val head = dataUrl.substring(0, comma)
+                      val body = dataUrl.substring(comma + 1)
+                      val mime = if (mimeIn.isNotBlank()) mimeIn
+                      else head.removePrefix("data:").substringBefore(";").ifBlank { "application/octet-stream" }
+                      val bytes = if (head.contains(";base64")) Base64.decode(body, Base64.DEFAULT) else Uri.decode(body).toByteArray()
+                      val name = if (nameIn.isNotBlank()) nameIn else URLUtil.guessFileName("", null, mime)
+                      saveBytes(name, mime, bytes)
+                      toast("Tersimpan di Download: " + name)
+                  } catch (e: Exception) {
+                      toast("Gagal menyimpan file")
+                  }
+              }
+
+              // ---------- Izin kamera / mikrofon / lokasi ----------
+
+              private fun askPerms(perms: List<String>, done: () -> Unit) {
+                  permDone = {
+                      permDone = null
+                      done()
+                  }
+                  val i = Intent(this, PermActivity::class.java)
+                      .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                      .putExtra("perms", perms.toTypedArray())
+                  try {
+                      startActivity(i)
+                  } catch (e: Exception) {
+                      permDone = null
+                      done()
+                  }
+              }
+
+              private fun grantPerm(req: PermissionRequest) {
+                  startAsForeground()
+                  val ok = req.resources.filter {
+                      when (it) {
+                          PermissionRequest.RESOURCE_VIDEO_CAPTURE -> has(Manifest.permission.CAMERA)
+                          PermissionRequest.RESOURCE_AUDIO_CAPTURE -> has(Manifest.permission.RECORD_AUDIO)
+                          else -> true
+                      }
+                  }.toTypedArray()
+                  if (ok.isEmpty()) req.deny() else req.grant(ok)
+              }
+
+              private fun handlePermRequest(req: PermissionRequest?) {
+                  if (req == null) return
+                  val need = ArrayList<String>()
+                  for (r in req.resources) {
+                      if (r == PermissionRequest.RESOURCE_VIDEO_CAPTURE && !has(Manifest.permission.CAMERA)) need.add(Manifest.permission.CAMERA)
+                      if (r == PermissionRequest.RESOURCE_AUDIO_CAPTURE && !has(Manifest.permission.RECORD_AUDIO)) need.add(Manifest.permission.RECORD_AUDIO)
+                  }
+                  if (need.isEmpty()) grantPerm(req) else askPerms(need) { grantPerm(req) }
+              }
+
+              private fun handleGeo(origin: String?, cb: GeolocationPermissions.Callback?) {
+                  if (cb == null) return
+                  val ok = { has(Manifest.permission.ACCESS_FINE_LOCATION) || has(Manifest.permission.ACCESS_COARSE_LOCATION) }
+                  if (ok()) {
+                      startAsForeground()
+                      cb.invoke(origin, true, false)
+                      return
+                  }
+                  askPerms(listOf(Manifest.permission.ACCESS_FINE_LOCATION, Manifest.permission.ACCESS_COARSE_LOCATION)) {
+                      val g = ok()
+                      if (g) startAsForeground()
+                      cb.invoke(origin, g, false)
+                  }
+              }
+
+              // ---------- Riwayat, zoom teks, bagikan, tempel ----------
+
+              private fun history(): List<String> = (prefs.getString("hist", "") ?: "").split("\n").filter { it.isNotBlank() }
+
+              private fun addHistory(u: String?) {
+                  if (u == null || !(u.startsWith("http://") || u.startsWith("https://"))) return
+                  if (u.contains("local.page")) return
+                  val l = history().toMutableList()
+                  l.remove(u)
+                  l.add(0, u)
+                  prefs.edit().putString("hist", l.take(100).joinToString("\n")).apply()
+              }
+
+              private fun favsList(): List<String> = (prefs.getString("favs", "") ?: "").split("\n").filter { it.isNotBlank() }
+
+              private fun hostOf(w: WebView?): String = FavIcons.host(w?.url ?: "")
+
+              private fun textZoomOf(w: WebView?): Int = prefs.getInt("tz:" + hostOf(w), 100)
+
+              private fun applyTextZoom(w: WebView?) {
+                  w?.settings?.textZoom = textZoomOf(w)
+              }
+
+              private fun cycleTextZoom() {
+                  val w = web ?: return
+                  val steps = intArrayOf(80, 100, 125, 150, 175)
+                  val c = textZoomOf(w)
+                  val n = steps.firstOrNull { it > c } ?: steps[0]
+                  prefs.edit().putInt("tz:" + hostOf(w), n).apply()
+                  applyTextZoom(w)
+                  toast("Ukuran teks " + n + "%")
+              }
+
+              private fun shareUrl() {
+                  val u = web?.url ?: return
+                  val i = Intent.createChooser(
+                      Intent(Intent.ACTION_SEND).setType("text/plain").putExtra(Intent.EXTRA_TEXT, u),
+                      "Bagikan tautan"
+                  ).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                  try {
+                      startActivity(i)
+                  } catch (e: Exception) {
+                  }
+              }
+
+              private fun pasteAndGo() {
+                  val cm = getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+                  val t = try {
+                      cm.primaryClip?.getItemAt(0)?.coerceToText(this)?.toString()
+                  } catch (e: Exception) {
+                      null
+                  }
+                  if (!t.isNullOrBlank()) {
+                      loadTarget(normalizeUrl(t))
+                      return
+                  }
+                  showUrlBar(true)
+                  val et = urlEt ?: return
+                  et.postDelayed({
+                      et.requestFocus()
+                      et.selectAll()
+                      et.onTextContextMenuItem(android.R.id.paste)
+                      toast("Tekan Enter untuk membuka")
+                  }, 500)
+              }
+
+              // ---------- Aksesibilitas (tombol sistem) ----------
+
+              private fun sys(action: Int) {
+                  if (!FloatAccessService.run(action)) {
+                      toast("Aktifkan layanan aksesibilitas Web Melayang dulu")
+                      try {
+                          startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+                      } catch (e: Exception) {
+                      }
+                  }
+              }
+
+              // ---------- Mode video 16:9 ----------
+
+              private fun topExtra(): Int {
+                  var extra = 0
+                  if (urlRow?.visibility == View.VISIBLE) extra += dp(40)
+                  if (findRow?.visibility == View.VISIBLE) extra += dp(40)
+                  return extra
+              }
+
+              private fun enterVideoMode() {
+                  if (videoMode || minimized || customView != null) return
+                  videoSaved = intArrayOf(lp.width, lp.height)
+                  videoMode = true
+                  lp.height = (lp.width * 9 / 16) + dp(62) + topExtra()
+                  update()
+                  applyScale()
+              }
+
+              private fun exitVideoMode() {
+                  if (!videoMode) return
+                  videoMode = false
+                  lp.width = videoSaved[0]
+                  lp.height = videoSaved[1]
+                  update()
+                  applyScale()
+              }
+
+              // ---------- Tab ----------
+
+              private fun addTab(wv: WebView): Tab {
+                  val t = Tab(wv)
+                  tabs.add(t)
+                  webHolder?.addView(wv, FrameLayout.LayoutParams(-1, -1))
+                  selectTab(tabs.size - 1)
+                  return t
+              }
+
+              private fun newTabView(): WebView {
+                  val wv = makeWebView()
+                  addTab(wv)
+                  return wv
+              }
+
+              private fun newTab(url: String) {
+                  newTabView()
+                  loadTarget(url)
+              }
+
+              private fun selectTab(i: Int) {
+                  if (i !in tabs.indices) return
+                  if (findRow?.visibility == View.VISIBLE) web?.clearMatches()
+                  cur = i
+                  for ((k, t) in tabs.withIndex()) {
+                      t.web.visibility = when {
+                          k != i -> View.GONE
+                          minimized -> View.INVISIBLE
+                          else -> View.VISIBLE
+                      }
+                  }
+                  updateUrlBar(web?.url)
+                  findInfo?.text = "0/0"
+                  applyScale()
+              }
+
+              private fun closeTab(i: Int) {
+                  if (i !in tabs.indices) return
+                  if (tabs.size == 1) {
+                      closeWindow()
+                      return
+                  }
+                  val t = tabs.removeAt(i)
+                  webHolder?.removeView(t.web)
+                  t.web.destroy()
+                  cur = if (i < cur) cur - 1 else minOf(cur, tabs.size - 1)
+                  selectTab(cur)
+              }
+
+              private fun closeWindow() {
+                  if (waMode && prefs.getBoolean("lowmem", true)) stopSelf() else hideWindow()
+              }
+
+              // ---------- Bilah alamat, cari, panel ----------
+
+              private fun showIme(v: View) {
+                  val imm = getSystemService(Context.INPUT_METHOD_SERVICE) as InputMethodManager
+                  v.requestFocus()
+                  imm.restartInput(v)
+                  imm.showSoftInput(v, 0)
+              }
+
+              private fun hideIme() {
+                  val v = root ?: return
+                  val imm = getSystemService(Context.INPUT_METHOD_SERVICE) as InputMethodManager
+                  imm.hideSoftInputFromWindow(v.windowToken, 0)
+                  setFocusable(false)
+              }
+
+              private fun focusOnTouch(et: EditText) {
+                  et.setOnTouchListener { v, e ->
+                      if (e.action == MotionEvent.ACTION_DOWN && !clickThrough) {
+                          setFocusable(true)
+                          v.postDelayed({ showIme(v) }, 250)
+                      }
+                      false
+                  }
+              }
+
+              private fun tb(t: String, color: Int = Color.WHITE, size: Float = 15f, action: () -> Unit): TextView =
+                  TextView(this).apply {
+                      text = t
+                      setTextColor(color)
+                      textSize = size
+                      gravity = Gravity.CENTER
+                      setPadding(dp(4), 0, dp(4), 0)
+                      setOnClickListener { action() }
+                  }
+
+              private fun relayoutTop() {
+                  val top = dp(40) + topExtra()
+                  for (v in listOf<View?>(webHolder, favPanel, progress)) {
+                      if (v == null) continue
+                      val l = v.layoutParams as? FrameLayout.LayoutParams ?: continue
+                      l.topMargin = top
+                      v.layoutParams = l
+                  }
+              }
+
+              private fun setProgress(p: Int) {
+                  val v = progress ?: return
+                  if (p >= 100) {
+                      v.visibility = View.GONE
+                      return
+                  }
+                  if (minimized) return
+                  val l = v.layoutParams as? FrameLayout.LayoutParams ?: return
+                  l.width = maxOf(dp(8), (root?.width ?: 0) * p / 100)
+                  v.layoutParams = l
+                  v.visibility = View.VISIBLE
+              }
+
+              private fun updateUrlBar(u: String?) {
+                  val et = urlEt ?: return
+                  if (!et.hasFocus() && u != null) et.setText(u, false)
+              }
+
+              private fun refreshSuggestions() {
+                  val et = urlEt ?: return
+                  val items = (history().take(60) + favsList()).distinct()
+                  et.setAdapter(ArrayAdapter(this, android.R.layout.simple_dropdown_item_1line, items))
+              }
+
+              private fun goUrl(raw: String) {
+                  val t = raw.trim()
+                  if (t.isEmpty()) return
+                  val u = normalizeUrl(t)
+                  prefs.edit().putString("last", u).apply()
+                  showUrlBar(false)
+                  loadTarget(u)
+              }
+
+              private fun showUrlBar(on: Boolean) {
+                  val r = urlRow ?: return
+                  r.visibility = if (on) View.VISIBLE else View.GONE
+                  relayoutTop()
+                  if (on) {
+                      val et = urlEt ?: return
+                      et.setText(web?.url ?: "", false)
+                      refreshSuggestions()
+                      et.postDelayed({
+                          setFocusable(true)
+                          et.requestFocus()
+                          et.selectAll()
+                          showIme(et)
+                      }, 250)
+                  } else {
+                      hideIme()
+                  }
+              }
+
+              private fun toggleUrlBar() = showUrlBar(urlRow?.visibility != View.VISIBLE)
+
+              private fun toggleFind() {
+                  val r = findRow ?: return
+                  val on = r.visibility != View.VISIBLE
+                  r.visibility = if (on) View.VISIBLE else View.GONE
+                  relayoutTop()
+                  if (on) {
+                      val et = findEt ?: return
+                      et.postDelayed({
+                          setFocusable(true)
+                          et.requestFocus()
+                          showIme(et)
+                      }, 250)
+                  } else {
+                      web?.clearMatches()
+                      hideIme()
+                  }
+              }
+
+              private fun buildUrlRow(): LinearLayout {
+                  val ink = Color.parseColor("#3E2723")
+                  val et = AutoCompleteTextView(this).apply {
+                      hint = "Alamat web atau kata pencarian"
+                      textSize = 14f
+                      setTextColor(ink)
+                      setHintTextColor(Color.parseColor("#8D6E63"))
+                      setBackgroundColor(Color.parseColor("#FBF3DF"))
+                      setPadding(dp(8), 0, dp(8), 0)
+                      imeOptions = EditorInfo.IME_ACTION_GO
+                      inputType = android.text.InputType.TYPE_CLASS_TEXT or android.text.InputType.TYPE_TEXT_VARIATION_URI
+                      threshold = 1
+                      setOnEditorActionListener { _, id, _ ->
+                          if (id == EditorInfo.IME_ACTION_GO || id == EditorInfo.IME_ACTION_DONE) {
+                              goUrl(text.toString())
+                              true
+                          } else false
+                      }
+                      setOnItemClickListener { _, _, _, _ -> goUrl(text.toString()) }
+                  }
+                  focusOnTouch(et)
+                  urlEt = et
+                  val row = LinearLayout(this).apply {
+                      setBackgroundColor(Color.parseColor("#E2CFA2"))
+                      gravity = Gravity.CENTER_VERTICAL
+                      visibility = View.GONE
+                  }
+                  row.addView(et, LinearLayout.LayoutParams(0, -1, 1f))
+                  row.addView(tb("\uD83D\uDCCB", ink) {
+                      et.requestFocus()
+                      et.selectAll()
+                      et.onTextContextMenuItem(android.R.id.paste)
+                  }, LinearLayout.LayoutParams(dp(36), -1))
+                  row.addView(tb("\u23CE", ink) { goUrl(et.text.toString()) }, LinearLayout.LayoutParams(dp(36), -1))
+                  row.addView(tb("\u2715", ink) { showUrlBar(false) }, LinearLayout.LayoutParams(dp(36), -1))
+                  return row
+              }
+
+              private fun buildFindRow(): LinearLayout {
+                  val ink = Color.parseColor("#3E2723")
+                  val et = EditText(this).apply {
+                      hint = "Cari di halaman"
+                      textSize = 14f
+                      setSingleLine()
+                      setTextColor(ink)
+                      setHintTextColor(Color.parseColor("#8D6E63"))
+                      setBackgroundColor(Color.parseColor("#FBF3DF"))
+                      setPadding(dp(8), 0, dp(8), 0)
+                      imeOptions = EditorInfo.IME_ACTION_SEARCH
+                      setOnEditorActionListener { _, _, _ ->
+                          web?.findNext(true)
+                          true
+                      }
+                      addTextChangedListener(object : android.text.TextWatcher {
+                          override fun beforeTextChanged(s: CharSequence?, st: Int, c: Int, a: Int) {}
+                          override fun onTextChanged(s: CharSequence?, st: Int, b: Int, c: Int) {}
+                          override fun afterTextChanged(s: android.text.Editable?) {
+                              val q = s?.toString() ?: ""
+                              if (q.isEmpty()) {
+                                  web?.clearMatches()
+                                  findInfo?.text = "0/0"
+                              } else {
+                                  web?.findAllAsync(q)
+                              }
+                          }
+                      })
+                  }
+                  focusOnTouch(et)
+                  findEt = et
+                  val info = TextView(this).apply {
+                      text = "0/0"
+                      textSize = 12f
+                      setTextColor(ink)
+                      gravity = Gravity.CENTER
+                      setPadding(dp(6), 0, dp(6), 0)
+                  }
+                  findInfo = info
+                  val row = LinearLayout(this).apply {
+                      setBackgroundColor(Color.parseColor("#E2CFA2"))
+                      gravity = Gravity.CENTER_VERTICAL
+                      visibility = View.GONE
+                  }
+                  row.addView(et, LinearLayout.LayoutParams(0, -1, 1f))
+                  row.addView(info, LinearLayout.LayoutParams(-2, -1))
+                  row.addView(tb("\u25B2", ink) { web?.findNext(false) }, LinearLayout.LayoutParams(dp(34), -1))
+                  row.addView(tb("\u25BC", ink) { web?.findNext(true) }, LinearLayout.LayoutParams(dp(34), -1))
+                  row.addView(tb("\u2715", ink) { toggleFind() }, LinearLayout.LayoutParams(dp(34), -1))
+                  return row
+              }
+
+              private fun showPanel(kind: String, fill: (LinearLayout) -> Unit) {
                   val p = favPanel ?: return
-                  if (p.visibility == View.VISIBLE) {
+                  if (p.visibility == View.VISIBLE && panelKind == kind) {
                       p.visibility = View.GONE
                       return
                   }
                   val box = favListBox ?: return
                   box.removeAllViews()
-                  val list = (prefs.getString("favs", "") ?: "").split("\n").filter { it.isNotBlank() }
-                  if (list.isEmpty()) {
-                      box.addView(TextView(this).apply {
-                          text = "Belum ada favorit. Simpan dari beranda."
-                          setTextColor(Color.parseColor("#3E2723"))
-                          setPadding(dp(14), dp(14), dp(14), dp(14))
-                      })
+                  fill(box)
+                  panelKind = kind
+                  p.scrollTo(0, 0)
+                  p.visibility = View.VISIBLE
+              }
+
+              private fun hidePanel() {
+                  favPanel?.visibility = View.GONE
+              }
+
+              private fun panelRow(box: LinearLayout, label: String, onLong: (() -> Unit)? = null, onClick: () -> Unit): TextView {
+                  val r = TextView(this).apply {
+                      text = label
+                      textSize = 15f
+                      setTextColor(Color.parseColor("#3E2723"))
+                      gravity = Gravity.CENTER_VERTICAL
+                      compoundDrawablePadding = dp(12)
+                      setPadding(dp(14), dp(10), dp(14), dp(10))
+                      setOnClickListener { onClick() }
+                      if (onLong != null) setOnLongClickListener {
+                          onLong()
+                          true
+                      }
                   }
+                  box.addView(r)
+                  return r
+              }
+
+              private fun toggleFavPanel() = showPanel("fav") { box ->
+                  val list = favsList()
+                  if (list.isEmpty()) panelRow(box, "Belum ada favorit. Simpan dari beranda.") {}
                   for (url in list) {
-                      val row = TextView(this).apply {
-                          text = FavIcons.host(url)
-                          textSize = 15f
-                          setTextColor(Color.parseColor("#3E2723"))
-                          gravity = Gravity.CENTER_VERTICAL
-                          compoundDrawablePadding = dp(12)
-                          setPadding(dp(14), dp(10), dp(14), dp(10))
-                          setOnClickListener {
-                              p.visibility = View.GONE
-                              prefs.edit().putString("last", url).apply()
-                              loadTarget(url)
-                          }
+                      val row = panelRow(box, FavIcons.host(url)) {
+                          hidePanel()
+                          prefs.edit().putString("last", url).apply()
+                          loadTarget(url)
                       }
                       FavIcons.load(this, url) { bm ->
                           if (bm != null) {
@@ -1101,10 +1867,92 @@ jobs:
                               row.setCompoundDrawablesRelative(d, null, null, null)
                           }
                       }
+                  }
+              }
+
+              private fun toggleHistory() = showPanel("hist") { box ->
+                  val h = history()
+                  panelRow(box, "\uD83D\uDDD1  Hapus semua riwayat") {
+                      prefs.edit().remove("hist").apply()
+                      hidePanel()
+                  }
+                  if (h.isEmpty()) panelRow(box, "Riwayat kosong") {}
+                  for (u in h.take(60)) {
+                      panelRow(box, u.removePrefix("https://").removePrefix("http://").take(80)) {
+                          hidePanel()
+                          loadTarget(u)
+                      }
+                  }
+              }
+
+              private fun toggleTabs(): Unit = showPanel("tabs") { box ->
+                  panelRow(box, "\u2795  Tab baru") {
+                      hidePanel()
+                      newTab("https://www.google.com")
+                  }
+                  for ((i, t) in tabs.withIndex()) {
+                      val title = t.web.title?.takeIf { it.isNotBlank() } ?: t.web.url ?: ("Tab " + (i + 1))
+                      val row = LinearLayout(this).apply { gravity = Gravity.CENTER_VERTICAL }
+                      val lb = TextView(this).apply {
+                          text = (if (i == cur) "\u25CF " else "\u25CB ") + title.take(60)
+                          textSize = 15f
+                          setTextColor(Color.parseColor("#3E2723"))
+                          setPadding(dp(14), dp(10), dp(6), dp(10))
+                          setOnClickListener {
+                              hidePanel()
+                              selectTab(i)
+                          }
+                      }
+                      val x = TextView(this).apply {
+                          text = "\u2715"
+                          textSize = 15f
+                          setTextColor(Color.parseColor("#3E2723"))
+                          setPadding(dp(14), dp(10), dp(14), dp(10))
+                          setOnClickListener {
+                              val last = tabs.size == 1
+                              closeTab(i)
+                              hidePanel()
+                              if (!last) toggleTabs()
+                          }
+                      }
+                      row.addView(lb, LinearLayout.LayoutParams(0, -2, 1f))
+                      row.addView(x, LinearLayout.LayoutParams(-2, -2))
                       box.addView(row)
                   }
-                  p.visibility = View.VISIBLE
               }
+
+              private fun toggleMenu() = showPanel("menu") { box ->
+                  fun item(t: String, f: () -> Unit) {
+                      panelRow(box, t) {
+                          hidePanel()
+                          f()
+                      }
+                  }
+                  item("\uD83D\uDD0E  Alamat / cari") { toggleUrlBar() }
+                  item("\uD83D\uDD0D  Cari di halaman") { toggleFind() }
+                  item("\uD83D\uDDC2  Tab (" + tabs.size + ")") { toggleTabs() }
+                  item("\u2795  Tab baru") { newTab("https://www.google.com") }
+                  item("\u25B6  Maju") { web?.let { if (it.canGoForward()) it.goForward() } }
+                  item("\uD83D\uDD58  Riwayat") { toggleHistory() }
+                  item("\uD83D\uDCCB  Tempel & buka") { pasteAndGo() }
+                  item((if (prefs.getBoolean("dark", false)) "\u2600  Matikan" else "\uD83C\uDF19  Nyalakan") + " mode gelap") {
+                      prefs.edit().putBoolean("dark", !prefs.getBoolean("dark", false)).apply()
+                  }
+                  item("\uD83D\uDD20  Ukuran teks situs: " + textZoomOf(web) + "%") { cycleTextZoom() }
+                  item(if (videoMode) "\uD83C\uDF9E  Keluar mode video 16:9" else "\uD83C\uDF9E  Mode video 16:9") {
+                      if (videoMode) exitVideoMode() else enterVideoMode()
+                  }
+                  item("\uD83D\uDD17  Bagikan tautan") { shareUrl() }
+                  item("\u2716  Tutup tab ini") { closeTab(cur) }
+                  panelRow(box, "\u2014 Tombol sistem (aksesibilitas) \u2014") {}
+                  item("\u25C0  Kembali (sistem)") { sys(AccSvc.GLOBAL_ACTION_BACK) }
+                  item("\u2302  Layar utama") { sys(AccSvc.GLOBAL_ACTION_HOME) }
+                  item("\u25AD  Aplikasi terbaru") { sys(AccSvc.GLOBAL_ACTION_RECENTS) }
+                  item("\uD83D\uDD14  Panel notifikasi") { sys(AccSvc.GLOBAL_ACTION_NOTIFICATIONS) }
+                  if (Build.VERSION.SDK_INT >= 28) item("\uD83D\uDCF7  Tangkapan layar") { sys(AccSvc.GLOBAL_ACTION_TAKE_SCREENSHOT) }
+              }
+
+              // ---------- Layanan ----------
 
               override fun onBind(intent: Intent?): IBinder? = null
 
@@ -1153,7 +2001,7 @@ jobs:
                   if (!shown) {
                       setFlag(WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE, true)
                       root?.let { wm?.addView(it, lp) }
-                      web?.onResume()
+                      for (t in tabs) t.web.onResume()
                       shown = true
                   }
               }
@@ -1161,8 +2009,9 @@ jobs:
               private fun hideWindow() {
                   if (shown) {
                       exitFull()
+                      hideIme()
                       root?.let { wm?.removeView(it) }
-                      web?.onPause()
+                      for (t in tabs) t.web.onPause()
                       shown = false
                   }
               }
@@ -1172,7 +2021,7 @@ jobs:
               }
 
               private fun savePos() {
-                  if (minimized || customView != null) return
+                  if (minimized || customView != null || videoMode) return
                   prefs.edit()
                       .putInt("x", lp.x).putInt("y", lp.y)
                       .putInt("w", lp.width).putInt("h", lp.height)
@@ -1180,7 +2029,13 @@ jobs:
               }
 
               private fun setUi(mini: Boolean) {
-                  if (mini) favPanel?.visibility = View.GONE
+                  if (mini) {
+                      favPanel?.visibility = View.GONE
+                      urlRow?.visibility = View.GONE
+                      findRow?.visibility = View.GONE
+                      progress?.visibility = View.GONE
+                      relayoutTop()
+                  }
                   web?.visibility = if (mini) View.INVISIBLE else View.VISIBLE
                   bar?.visibility = if (mini) View.GONE else View.VISIBLE
                   handle?.visibility = if (mini) View.GONE else View.VISIBLE
@@ -1191,12 +2046,14 @@ jobs:
               private fun minimize() {
                   if (minimized || customView != null) return
                   savedNormal = intArrayOf(lp.x, lp.y, lp.width, lp.height)
-                  setFocusable(false)
+                  hideIme()
                   minimized = true
                   setUi(true)
                   if (waMode) {
                       web?.onPause()
-                      web?.pauseTimers()
+                      if (tabs.size == 1) web?.pauseTimers()
+                  } else if (prefs.getBoolean("bgaudio", true)) {
+                      web?.evaluateJavascript(spoofScript, null)
                   }
                   lp.x = prefs.getInt("bx", dp(10))
                   lp.y = prefs.getInt("by", dp(200))
@@ -1252,6 +2109,19 @@ jobs:
                   update()
               }
 
+              private fun fgTypes(): Int {
+                  var t = 0
+                  if (Build.VERSION.SDK_INT >= 34) t = ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE
+                  if (Build.VERSION.SDK_INT >= 30) {
+                      if (has(Manifest.permission.CAMERA)) t = t or ServiceInfo.FOREGROUND_SERVICE_TYPE_CAMERA
+                      if (has(Manifest.permission.RECORD_AUDIO)) t = t or ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE
+                      if (has(Manifest.permission.ACCESS_FINE_LOCATION) || has(Manifest.permission.ACCESS_COARSE_LOCATION)) {
+                          t = t or ServiceInfo.FOREGROUND_SERVICE_TYPE_LOCATION
+                      }
+                  }
+                  return t
+              }
+
               private fun startAsForeground() {
                   val nm = getSystemService(NOTIFICATION_SERVICE) as NotificationManager
                   nm.createNotificationChannel(
@@ -1280,36 +2150,26 @@ jobs:
                       .addAction(android.R.drawable.ic_menu_view, if (clickThrough) "Matikan klik tembus" else "Klik tembus", passIntent)
                       .addAction(android.R.drawable.ic_menu_close_clear_cancel, "Hentikan", stopIntent)
                       .build()
-                  if (Build.VERSION.SDK_INT >= 34) {
-                      startForeground(1, n, ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE)
-                  } else {
-                      startForeground(1, n)
+                  try {
+                      val t = fgTypes()
+                      if (Build.VERSION.SDK_INT >= 30 && t != 0) startForeground(1, n, t) else startForeground(1, n)
+                  } catch (e: Exception) {
+                      try {
+                          if (Build.VERSION.SDK_INT >= 34) {
+                              startForeground(1, n, ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE)
+                          } else {
+                              startForeground(1, n)
+                          }
+                      } catch (e2: Exception) {
+                      }
                   }
               }
 
               @SuppressLint("SetJavaScriptEnabled", "ClickableViewAccessibility")
-              private fun buildWindow() {
-                  wm = getSystemService(WINDOW_SERVICE) as WindowManager
-                  alphaLevel = prefs.getFloat("alpha", 1.0f)
-                  lp = WindowManager.LayoutParams(
-                      maxOf(dp(240), prefs.getInt("w", dp(300))),
-                      maxOf(dp(160), prefs.getInt("h", dp(420))),
-                      WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY,
-                      WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL or WindowManager.LayoutParams.FLAG_HARDWARE_ACCELERATED or
-                          WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or WindowManager.LayoutParams.FLAG_WATCH_OUTSIDE_TOUCH,
-                      PixelFormat.TRANSLUCENT
-                  ).apply {
-                      gravity = Gravity.TOP or Gravity.START
-                      x = prefs.getInt("x", dp(20))
-                      y = prefs.getInt("y", dp(80))
-                      alpha = alphaLevel
-                      preferredRefreshRate = fps().toFloat()
-                      softInputMode = WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE
-                  }
-
-                  val r = ShapeFrame(this).apply { setBackgroundColor(Color.WHITE) }
+              private fun makeWebView(): WebView {
                   var needIme = false
-                  val w = WebView(this).apply {
+                  val w = WebView(this)
+                  w.apply {
                       settings.javaScriptEnabled = true
                       settings.domStorageEnabled = true
                       settings.mediaPlaybackRequiresUserGesture = false
@@ -1318,10 +2178,17 @@ jobs:
                       settings.setSupportZoom(true)
                       settings.builtInZoomControls = true
                       settings.displayZoomControls = false
+                      settings.setSupportMultipleWindows(true)
+                      settings.javaScriptCanOpenWindowsAutomatically = true
+                      settings.setGeolocationEnabled(true)
                       if (prefs.getBoolean("desktop", false)) settings.userAgentString = DESKTOP_UA
                       CookieManager.getInstance().setAcceptCookie(true)
                       CookieManager.getInstance().setAcceptThirdPartyCookies(this, true)
+                      addJavascriptInterface(bridge, "FWAndroid")
                       setLayerType(View.LAYER_TYPE_HARDWARE, null)
+                      setFindListener { active, total, _ ->
+                          if (w === web) findInfo?.text = if (total == 0) "0/0" else ("" + (active + 1) + "/" + total)
+                      }
                       setOnTouchListener { v, e ->
                           if (!clickThrough) {
                               if (e.action == MotionEvent.ACTION_DOWN && (lp.flags and WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE) != 0) {
@@ -1330,19 +2197,14 @@ jobs:
                               }
                               if (e.action == MotionEvent.ACTION_UP && needIme) {
                                   needIme = false
-                                  v.postDelayed({
-                                      val imm = this@FloatService.getSystemService(Context.INPUT_METHOD_SERVICE) as InputMethodManager
-                                      v.requestFocus()
-                                      imm.restartInput(v)
-                                      imm.showSoftInput(v, 0)
-                                  }, 300)
+                                  v.postDelayed({ showIme(v) }, 300)
                               }
                           }
                           false
                       }
                       webViewClient = object : WebViewClient() {
                           override fun shouldInterceptRequest(view: WebView?, request: WebResourceRequest?): WebResourceResponse? {
-                              if (request != null && !waMode && !request.isForMainFrame && prefs.getBoolean("adblock", true)) {
+                              if (request != null && tabOf(view)?.wa != true && !request.isForMainFrame && prefs.getBoolean("adblock", true)) {
                                   val host = request.url.host ?: return null
                                   if (adHosts.any { host == it || host.endsWith("." + it) }) {
                                       return WebResourceResponse("text/plain", "utf-8", ByteArrayInputStream(ByteArray(0)))
@@ -1351,26 +2213,71 @@ jobs:
                               return null
                           }
 
+                          override fun shouldOverrideUrlLoading(view: WebView?, request: WebResourceRequest?): Boolean {
+                              val u = request?.url ?: return false
+                              val sc = u.scheme ?: return false
+                              if (sc == "http" || sc == "https" || sc == "file" || sc == "about" || sc == "data" || sc == "javascript" || sc == "blob") return false
+                              try {
+                                  val i = if (sc == "intent") Intent.parseUri(u.toString(), Intent.URI_INTENT_SCHEME) else Intent(Intent.ACTION_VIEW, u)
+                                  i.addCategory(Intent.CATEGORY_BROWSABLE)
+                                  i.setComponent(null)
+                                  i.setSelector(null)
+                                  i.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                                  startActivity(i)
+                              } catch (e: Exception) {
+                              }
+                              return true
+                          }
+
                           override fun onPageStarted(view: WebView?, url: String?, favicon: Bitmap?) {
-                              view?.evaluateJavascript(fpsJs(), null)
+                              view?.evaluateJavascript(fpsJs(tabOf(view)?.wa == true), null)
+                              applyTextZoom(view)
+                              if (view === web) updateUrlBar(url)
                           }
 
                           override fun onPageFinished(view: WebView?, url: String?) {
-                              view?.evaluateJavascript(fpsJs(), null)
+                              val wa = tabOf(view)?.wa == true
+                              view?.evaluateJavascript(fpsJs(wa), null)
                               pendingChat?.let { c ->
-                                  if (waMode) {
+                                  if (wa) {
                                       pendingChat = null
                                       openChatJs(c)
                                   }
                               }
-                              if (!waMode && prefs.getBoolean("adblock", true)) {
+                              if (!wa && prefs.getBoolean("adblock", true)) {
                                   view?.evaluateJavascript(adScript, null)
                               }
+                              if (prefs.getBoolean("dark", false)) view?.evaluateJavascript(darkJs(true), null)
+                              view?.evaluateJavascript(videoScript, null)
+                              if (view === web) {
+                                  updateUrlBar(url)
+                                  setProgress(100)
+                              }
+                              addHistory(url)
+                          }
+
+                          override fun onReceivedError(view: WebView?, request: WebResourceRequest?, error: WebResourceError?) {
+                              if (request == null || view == null || !request.isForMainFrame) return
+                              if (error?.errorCode == ERROR_UNSUPPORTED_SCHEME) return
+                              val u = request.url.toString()
+                              val msg = error?.description?.toString() ?: "Tidak dapat memuat halaman"
+                              val eu = android.text.TextUtils.htmlEncode(u)
+                              val html = "<html><head><meta name='viewport' content='width=device-width,initial-scale=1'></head>" +
+                                  "<body style='font-family:serif;background:#F3E7CB;color:#3E2723;padding:24px'>" +
+                                  "<h3>Halaman gagal dimuat</h3><p>" + android.text.TextUtils.htmlEncode(msg) + "</p>" +
+                                  "<p style='word-break:break-all'>" + eu + "</p>" +
+                                  "<p><a href=\"" + eu + "\">Coba lagi</a></p></body></html>"
+                              view.loadDataWithBaseURL(u, html, "text/html", "utf-8", u)
                           }
                       }
                       setDownloadListener { url, userAgent, contentDisposition, mimeType, _ ->
-                          if (url.startsWith("blob:") || url.startsWith("data:")) {
-                              Toast.makeText(this@FloatService, "Jenis link ini belum didukung untuk diunduh", Toast.LENGTH_LONG).show()
+                          if (url.startsWith("blob:")) {
+                              blobAllowedUntil = SystemClock.uptimeMillis() + 20000
+                              val nm = URLUtil.guessFileName(url, contentDisposition, mimeType)
+                              w.evaluateJavascript(blobJs(url, mimeType ?: "", nm), null)
+                              toast("Menyiapkan unduhan...")
+                          } else if (url.startsWith("data:")) {
+                              saveDataUrl(url, mimeType ?: "", URLUtil.guessFileName("", contentDisposition, mimeType))
                           } else {
                               try {
                                   val name = URLUtil.guessFileName(url, contentDisposition, mimeType)
@@ -1383,13 +2290,40 @@ jobs:
                                   req.setDestinationInExternalPublicDir(Environment.DIRECTORY_DOWNLOADS, name)
                                   val dm = this@FloatService.getSystemService(Context.DOWNLOAD_SERVICE) as DownloadManager
                                   dm.enqueue(req)
-                                  Toast.makeText(this@FloatService, "Mengunduh: " + name, Toast.LENGTH_SHORT).show()
+                                  toast("Mengunduh: " + name)
                               } catch (e: Exception) {
-                                  Toast.makeText(this@FloatService, "Gagal mengunduh file", Toast.LENGTH_LONG).show()
+                                  toast("Gagal mengunduh file")
                               }
                           }
                       }
                       webChromeClient = object : WebChromeClient() {
+                          override fun onProgressChanged(view: WebView?, newProgress: Int) {
+                              if (view === web) setProgress(newProgress)
+                          }
+
+                          override fun onCreateWindow(view: WebView?, isDialog: Boolean, isUserGesture: Boolean, resultMsg: android.os.Message?): Boolean {
+                              if (resultMsg == null) return false
+                              if (!isUserGesture && prefs.getBoolean("adblock", true) && tabOf(view)?.wa != true) return false
+                              val nw = newTabView()
+                              val tr = resultMsg.obj as WebView.WebViewTransport
+                              tr.webView = nw
+                              resultMsg.sendToTarget()
+                              return true
+                          }
+
+                          override fun onCloseWindow(window: WebView?) {
+                              val i = tabs.indexOfFirst { it.web === window }
+                              if (i >= 0) closeTab(i)
+                          }
+
+                          override fun onPermissionRequest(request: PermissionRequest?) {
+                              handlePermRequest(request)
+                          }
+
+                          override fun onGeolocationPermissionsShowPrompt(origin: String?, callback: GeolocationPermissions.Callback?) {
+                              handleGeo(origin, callback)
+                          }
+
                           override fun onShowCustomView(view: View, callback: WebChromeClient.CustomViewCallback?) {
                               enterFull(view, callback)
                           }
@@ -1419,23 +2353,58 @@ jobs:
                           }
                       }
                   }
-                  r.addView(w, FrameLayout.LayoutParams(-1, -1).apply {
+                  return w
+              }
+
+              @SuppressLint("ClickableViewAccessibility")
+              private fun buildWindow() {
+                  wm = getSystemService(WINDOW_SERVICE) as WindowManager
+                  rebuildAdHosts()
+                  alphaLevel = prefs.getFloat("alpha", 1.0f)
+                  lp = WindowManager.LayoutParams(
+                      maxOf(dp(240), prefs.getInt("w", dp(300))),
+                      maxOf(dp(160), prefs.getInt("h", dp(420))),
+                      WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY,
+                      WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL or WindowManager.LayoutParams.FLAG_HARDWARE_ACCELERATED or
+                          WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or WindowManager.LayoutParams.FLAG_WATCH_OUTSIDE_TOUCH,
+                      PixelFormat.TRANSLUCENT
+                  ).apply {
+                      gravity = Gravity.TOP or Gravity.START
+                      x = prefs.getInt("x", dp(20))
+                      y = prefs.getInt("y", dp(80))
+                      alpha = alphaLevel
+                      preferredRefreshRate = fps().toFloat()
+                      softInputMode = WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE
+                  }
+
+                  val r = ShapeFrame(this).apply { setBackgroundColor(Color.WHITE) }
+                  val holder = FrameLayout(this)
+                  r.addView(holder, FrameLayout.LayoutParams(-1, -1).apply {
                       topMargin = dp(40)
                       bottomMargin = dp(22)
                   })
+                  webHolder = holder
                   r.setOnTouchListener { _, e ->
                       if (e.action == MotionEvent.ACTION_OUTSIDE) setFocusable(false)
                       false
                   }
 
-                  fun btn(t: String, action: () -> Unit) = TextView(this).apply {
-                      text = t
-                      setTextColor(Color.WHITE)
-                      textSize = 15f
-                      gravity = Gravity.CENTER
-                      setPadding(dp(4), 0, dp(4), 0)
-                      setOnClickListener { action() }
+                  // Baris bilah alamat dan cari-di-halaman (tersembunyi sampai dibuka dari menu)
+                  val topBox = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+                  val ur = buildUrlRow()
+                  val fr = buildFindRow()
+                  urlRow = ur
+                  findRow = fr
+                  topBox.addView(ur, LinearLayout.LayoutParams(-1, dp(40)))
+                  topBox.addView(fr, LinearLayout.LayoutParams(-1, dp(40)))
+                  r.addView(topBox, FrameLayout.LayoutParams(-1, -2).apply { topMargin = dp(40) })
+
+                  val pg = View(this).apply {
+                      setBackgroundColor(Color.parseColor("#FF9800"))
+                      visibility = View.GONE
                   }
+                  r.addView(pg, FrameLayout.LayoutParams(dp(8), dp(3)).apply { topMargin = dp(40) })
+                  progress = pg
 
                   val title = TextView(this).apply {
                       text = "\u2261"
@@ -1444,24 +2413,23 @@ jobs:
                       gravity = Gravity.CENTER
                   }
 
-                  val lockBtn = btn("\uD83D\uDD13") { }
+                  val lockBtn = tb("\uD83D\uDD13") { }
                   lockBtn.setOnClickListener {
                       locked = !locked
                       lockBtn.text = if (locked) "\uD83D\uDD12" else "\uD83D\uDD13"
                   }
 
-                  val passBtn = btn("\uD83D\uDC46") { setClickThrough(!clickThrough) }
+                  val passBtn = tb("\uD83D\uDC46") { setClickThrough(!clickThrough) }
                   clickBtn = passBtn
-                  val kbBtn = btn("Aa") {
-                      this@FloatService.setFocusable(true)
-                      w.requestFocus()
-                      w.postDelayed({
-                          val imm = this@FloatService.getSystemService(Context.INPUT_METHOD_SERVICE) as InputMethodManager
-                          imm.restartInput(w)
-                          imm.showSoftInput(w, 0)
-                      }, 250)
+                  val kbBtn = tb("Aa") {
+                      setFocusable(true)
+                      val cw = web
+                      if (cw != null) {
+                          cw.requestFocus()
+                          cw.postDelayed({ showIme(cw) }, 250)
+                      }
                   }
-                  val alphaBtn = btn("\u25D0") {
+                  val alphaBtn = tb("\u25D0") {
                       alphaLevel = when {
                           alphaLevel > 0.9f -> 0.8f
                           alphaLevel > 0.7f -> 0.6f
@@ -1477,22 +2445,20 @@ jobs:
                       setBackgroundColor(Color.parseColor("#263238"))
                       gravity = Gravity.CENTER_VERTICAL
                   }
-                  b.addView(btn("\u25C0") {
-                      if (waMode) w.evaluateJavascript("window.__walBack&&window.__walBack()", null)
-                      else if (w.canGoBack()) w.goBack()
+                  b.addView(tb("\u25C0") {
+                      if (waMode) web?.evaluateJavascript("window.__walBack&&window.__walBack()", null)
+                      else web?.let { if (it.canGoBack()) it.goBack() }
                   }, LinearLayout.LayoutParams(-2, -1))
-                  b.addView(btn("\u25B6") { if (w.canGoForward()) w.goForward() }, LinearLayout.LayoutParams(-2, -1))
-                  b.addView(btn("\u27F3") { w.reload() }, LinearLayout.LayoutParams(-2, -1))
+                  b.addView(tb("\u22EE") { toggleMenu() }, LinearLayout.LayoutParams(-2, -1))
+                  b.addView(tb("\u27F3") { web?.reload() }, LinearLayout.LayoutParams(-2, -1))
                   b.addView(title, LinearLayout.LayoutParams(0, -1, 1f))
-                  b.addView(btn("\u2605") { toggleFavPanel() }, LinearLayout.LayoutParams(-2, -1))
+                  b.addView(tb("\u2605") { toggleFavPanel() }, LinearLayout.LayoutParams(-2, -1))
                   b.addView(kbBtn, LinearLayout.LayoutParams(-2, -1))
                   b.addView(passBtn, LinearLayout.LayoutParams(-2, -1))
                   b.addView(alphaBtn, LinearLayout.LayoutParams(-2, -1))
                   b.addView(lockBtn, LinearLayout.LayoutParams(-2, -1))
-                  b.addView(btn("\u2212") { minimize() }, LinearLayout.LayoutParams(-2, -1))
-                  b.addView(btn("\u2715") {
-                      if (waMode && prefs.getBoolean("lowmem", true)) stopSelf() else hideWindow()
-                  }, LinearLayout.LayoutParams(-2, -1))
+                  b.addView(tb("\u2212") { minimize() }, LinearLayout.LayoutParams(-2, -1))
+                  b.addView(tb("\u2715") { closeWindow() }, LinearLayout.LayoutParams(-2, -1))
                   r.addView(b, FrameLayout.LayoutParams(-1, dp(40)))
 
                   // Pegangan ubah ukuran: strip sempit di bawah WebView, tidak menutupi isi halaman
@@ -1531,15 +2497,38 @@ jobs:
                   }
                   r.addView(bb, FrameLayout.LayoutParams(-1, -1))
 
+                  // Cubit dua jari (di bar atas / pegangan bawah) untuk mengubah ukuran jendela
+                  val pinch = ScaleGestureDetector(this, object : ScaleGestureDetector.SimpleOnScaleGestureListener() {
+                      override fun onScale(d: ScaleGestureDetector): Boolean {
+                          if (locked || minimized || customView != null) return true
+                          val sw = resources.displayMetrics.widthPixels
+                          val sh = resources.displayMetrics.heightPixels
+                          lp.width = (lp.width * d.scaleFactor).toInt().coerceIn(dp(240), sw)
+                          lp.height = (lp.height * d.scaleFactor).toInt().coerceIn(dp(160), sh)
+                          scaleTick()
+                          update()
+                          return true
+                      }
+
+                      override fun onScaleEnd(d: ScaleGestureDetector) {
+                          savePos()
+                          applyScale()
+                      }
+                  })
+
                   var sx = 0; var sy = 0; var tx = 0f; var ty = 0f
                   title.setOnTouchListener { _, e ->
+                      pinch.onTouchEvent(e)
+                      if (pinch.isInProgress) return@setOnTouchListener true
                       if (locked) return@setOnTouchListener true
                       when (e.action) {
                           MotionEvent.ACTION_DOWN -> { sx = lp.x; sy = lp.y; tx = e.rawX; ty = e.rawY }
                           MotionEvent.ACTION_MOVE -> {
-                              lp.x = sx + (e.rawX - tx).toInt()
-                              lp.y = sy + (e.rawY - ty).toInt()
-                              update()
+                              if (e.pointerCount == 1) {
+                                  lp.x = sx + (e.rawX - tx).toInt()
+                                  lp.y = sy + (e.rawY - ty).toInt()
+                                  update()
+                              }
                           }
                           MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> savePos()
                       }
@@ -1548,14 +2537,18 @@ jobs:
 
                   var sw = 0; var sh = 0; var rx = 0f; var ry = 0f
                   hd.setOnTouchListener { _, e ->
+                      pinch.onTouchEvent(e)
+                      if (pinch.isInProgress) return@setOnTouchListener true
                       if (locked) return@setOnTouchListener true
                       when (e.action) {
                           MotionEvent.ACTION_DOWN -> { sw = lp.width; sh = lp.height; rx = e.rawX; ry = e.rawY }
                           MotionEvent.ACTION_MOVE -> {
-                              lp.width = maxOf(dp(240), sw + (e.rawX - rx).toInt())
-                              lp.height = maxOf(dp(160), sh + (e.rawY - ry).toInt())
-                              scaleTick()
-                              update()
+                              if (e.pointerCount == 1) {
+                                  lp.width = maxOf(dp(240), sw + (e.rawX - rx).toInt())
+                                  lp.height = maxOf(dp(160), sh + (e.rawY - ry).toInt())
+                                  scaleTick()
+                                  update()
+                              }
                           }
                           MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
                               savePos()
@@ -1597,27 +2590,31 @@ jobs:
                   wm?.addView(r, lp)
                   root = r
                   applyShape()
-                  web = w
+                  newTabView()
                   shown = true
               }
 
               override fun onDestroy() {
                   pendingCb?.onReceiveValue(null)
                   pendingCb = null
+                  permDone = null
                   exitFull()
                   if (shown) root?.let { wm?.removeView(it) }
                   shown = false
                   prefs.unregisterOnSharedPreferenceChangeListener(prefListener)
-                  web?.resumeTimers()
-                  web?.destroy()
+                  tabs.firstOrNull()?.web?.resumeTimers()
+                  for (t in tabs) {
+                      webHolder?.removeView(t.web)
+                      t.web.destroy()
+                  }
+                  tabs.clear()
                   root = null
-                  web = null
                   super.onDestroy()
               }
           }
-          EOF_FILE_6
+          EOF_FILE_8
           mkdir -p app/src/main/java/com/example/floatweb
-          cat > app/src/main/java/com/example/floatweb/PickerActivity.kt <<'EOF_FILE_7'
+          cat > app/src/main/java/com/example/floatweb/PickerActivity.kt <<'EOF_FILE_9'
           package com.example.floatweb
 
           import android.app.Activity
@@ -1677,9 +2674,9 @@ jobs:
                   finish()
               }
           }
-          EOF_FILE_7
+          EOF_FILE_9
           mkdir -p app/src/main/java/com/example/floatweb
-          cat > app/src/main/java/com/example/floatweb/WaNotifService.kt <<'EOF_FILE_8'
+          cat > app/src/main/java/com/example/floatweb/WaNotifService.kt <<'EOF_FILE_10'
           package com.example.floatweb
 
           import android.app.Notification
@@ -1875,8 +2872,86 @@ jobs:
                   bubble = null
               }
           }
-          EOF_FILE_8
-          cat > app/src/main/java/com/example/floatweb/ShapeFrame.kt <<'EOF_FILE_9'
+          EOF_FILE_10
+          mkdir -p app/src/main/java/com/example/floatweb
+          cat > app/src/main/java/com/example/floatweb/PermActivity.kt <<'EOF_FILE_11'
+          package com.example.floatweb
+
+          import android.app.Activity
+          import android.os.Bundle
+
+          // Activity transparan hanya untuk meminta izin runtime (kamera, mikrofon, lokasi)
+          // atas permintaan halaman web di jendela mengambang.
+          class PermActivity : Activity() {
+
+              override fun onCreate(savedInstanceState: Bundle?) {
+                  super.onCreate(savedInstanceState)
+                  if (savedInstanceState != null) return
+                  val perms = intent.getStringArrayExtra("perms") ?: arrayOf()
+                  if (perms.isEmpty()) {
+                      finishNow()
+                      return
+                  }
+                  try {
+                      requestPermissions(perms, 7)
+                  } catch (e: Exception) {
+                      finishNow()
+                  }
+              }
+
+              override fun onRequestPermissionsResult(requestCode: Int, permissions: Array<out String>, grantResults: IntArray) {
+                  super.onRequestPermissionsResult(requestCode, permissions, grantResults)
+                  finishNow()
+              }
+
+              private fun finishNow() {
+                  FloatService.permDone?.invoke()
+                  FloatService.permDone = null
+                  finish()
+              }
+          }
+          EOF_FILE_11
+          mkdir -p app/src/main/java/com/example/floatweb
+          cat > app/src/main/java/com/example/floatweb/FloatAccessService.kt <<'EOF_FILE_12'
+          package com.example.floatweb
+
+          import android.accessibilityservice.AccessibilityService
+          import android.content.Intent
+          import android.view.accessibility.AccessibilityEvent
+
+          // Layanan aksesibilitas ringan: hanya dipakai untuk tombol sistem (kembali, layar utama,
+          // aplikasi terbaru, notifikasi, tangkapan layar) dari menu jendela mengambang.
+          // Tidak membaca isi layar dan tidak merekam ketukan.
+          class FloatAccessService : AccessibilityService() {
+
+              companion object {
+                  var inst: FloatAccessService? = null
+
+                  fun run(action: Int): Boolean = inst?.performGlobalAction(action) ?: false
+              }
+
+              override fun onServiceConnected() {
+                  super.onServiceConnected()
+                  inst = this
+              }
+
+              override fun onAccessibilityEvent(event: AccessibilityEvent?) {}
+
+              override fun onInterrupt() {}
+
+              override fun onUnbind(intent: Intent?): Boolean {
+                  inst = null
+                  return super.onUnbind(intent)
+              }
+
+              override fun onDestroy() {
+                  inst = null
+                  super.onDestroy()
+              }
+          }
+          EOF_FILE_12
+          mkdir -p app/src/main/java/com/example/floatweb
+          cat > app/src/main/java/com/example/floatweb/ShapeFrame.kt <<'EOF_FILE_13'
           package com.example.floatweb
 
           import android.content.Context
@@ -1932,8 +3007,9 @@ jobs:
                   canvas.restoreToCount(s)
               }
           }
-          EOF_FILE_9
-          cat > app/src/main/java/com/example/floatweb/FavIcons.kt <<'EOF_FILE_10'
+          EOF_FILE_13
+          mkdir -p app/src/main/java/com/example/floatweb
+          cat > app/src/main/java/com/example/floatweb/FavIcons.kt <<'EOF_FILE_14'
           package com.example.floatweb
 
           import android.content.Context
@@ -2001,7 +3077,7 @@ jobs:
                   }.start()
               }
           }
-          EOF_FILE_10
+          EOF_FILE_14
       - uses: gradle/actions/setup-gradle@v4
         with:
           gradle-version: 8.7
