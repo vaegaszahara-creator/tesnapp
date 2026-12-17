@@ -1190,7 +1190,8 @@ jobs:
                       }
                   }
               }
-              private val autoStopRun = Runnable { stopSelf() }              private lateinit var lp: WindowManager.LayoutParams
+              private val autoStopRun = Runnable { stopSelf() }
+              private lateinit var lp: WindowManager.LayoutParams
               private val prefs: SharedPreferences by lazy { getSharedPreferences("web", MODE_PRIVATE) }
 
               inner class Bridge {
