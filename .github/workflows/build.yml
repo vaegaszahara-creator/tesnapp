@@ -435,6 +435,28 @@ jobs:
                       isChecked = prefs.getBoolean("adblock", true)
                       setOnCheckedChangeListener { _, on -> prefs.edit().putBoolean("adblock", on).apply() }
                   }
+                  val osLabel = TextView(this).apply { text = "Identitas mode desktop:" }
+                  val osWin = RadioButton(this).apply {
+                      text = "Windows"
+                      id = View.generateViewId()
+                  }
+                  val osLin = RadioButton(this).apply {
+                      text = "Linux"
+                      id = View.generateViewId()
+                  }
+                  val osGroup = RadioGroup(this).apply {
+                      addView(osWin)
+                      addView(osLin)
+                      check(if (prefs.getString("desktopos", "windows") == "linux") osLin.id else osWin.id)
+                      setOnCheckedChangeListener { _, checkedId ->
+                          prefs.edit().putString("desktopos", if (checkedId == osLin.id) "linux" else "windows").apply()
+                      }
+                  }
+                  for (rb in listOf(osWin, osLin)) {
+                      rb.typeface = serif
+                      rb.setTextColor(ink)
+                      rb.buttonTintList = ColorStateList.valueOf(ink)
+                  }
                   val deskBox = CheckBox(this).apply {
                       text = "Mode desktop (untuk WhatsApp Web dll.)"
                       isChecked = prefs.getBoolean("desktop", false)
@@ -574,7 +596,7 @@ jobs:
                       orientation = LinearLayout.VERTICAL
                       setPadding(pad, pad, pad, pad)
                   }
-                  for (v in listOf<View>(back, stop, htmlBtn, waBtn, waLabel, waGroup, waBubbleBox, lowBox, adBox, deskBox, fpsTitle, fpsSpin, scaleTitle, scaleSpin, bgBox, autoVidBox, darkBox, adCustomTitle, adCustom, permBtn, accTitle, accStatus, accBtn, expBtn, impBtn)) sl.addView(v)
+                  for (v in listOf<View>(back, stop, htmlBtn, waBtn, waLabel, waGroup, waBubbleBox, lowBox, adBox, deskBox, osLabel, osGroup, fpsTitle, fpsSpin, scaleTitle, scaleSpin, bgBox, autoVidBox, darkBox, adCustomTitle, adCustom, permBtn, accTitle, accStatus, accBtn, expBtn, impBtn)) sl.addView(v)
                   for (v in shapeViews()) sl.addView(v)
                   sl.setBackgroundColor(paper)
                   styleTree(sl)
@@ -936,7 +958,8 @@ jobs:
               companion object {
                   var pendingCb: ValueCallback<Array<Uri>>? = null
                   var permDone: (() -> Unit)? = null
-                  const val DESKTOP_UA = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/140.0.0.0 Safari/537.36"
+                  const val UA_WINDOWS = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/140.0.0.0 Safari/537.36"
+                  const val UA_LINUX = "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/140.0.0.0 Safari/537.36"
               }
 
               private class Tab(val web: WebView, var wa: Boolean = false)
@@ -1220,11 +1243,14 @@ jobs:
                       for (t in tabs) t.web.evaluateJavascript(js, null)
                   }
                   if (key == "adcustom") rebuildAdHosts()
-                  if (key == "desktop") {
+                  if (key == "desktop" || key == "desktopos") {
                       for (t in tabs) applyUa(t)
                       web?.reload()
                   }
               }
+
+              private fun desktopUa(): String =
+                  if (prefs.getString("desktopos", "windows") == "linux") UA_LINUX else UA_WINDOWS
 
               private fun fps(): Int = prefs.getInt("fps", 0)
 
@@ -1243,7 +1269,7 @@ jobs:
 
               private fun applyUa(t: Tab? = tabs.getOrNull(cur)) {
                   val s = t?.web?.settings ?: return
-                  s.userAgentString = if (t.wa || prefs.getBoolean("desktop", false)) DESKTOP_UA else null
+                  s.userAgentString = if (t.wa || prefs.getBoolean("desktop", false)) desktopUa() else null
               }
 
               private fun setFlag(flag: Int, on: Boolean) {
@@ -2181,7 +2207,7 @@ jobs:
                       settings.setSupportMultipleWindows(true)
                       settings.javaScriptCanOpenWindowsAutomatically = true
                       settings.setGeolocationEnabled(true)
-                      if (prefs.getBoolean("desktop", false)) settings.userAgentString = DESKTOP_UA
+                      if (prefs.getBoolean("desktop", false)) settings.userAgentString = desktopUa()
                       CookieManager.getInstance().setAcceptCookie(true)
                       CookieManager.getInstance().setAcceptThirdPartyCookies(this, true)
                       addJavascriptInterface(bridge, "FWAndroid")
