@@ -42,7 +42,7 @@ jobs:
           EOF_FILE_1
           mkdir -p .
           cat > gradle.properties <<'EOF_FILE_2'
-          org.gradle.jvmargs=-Xmx2g
+          org.gradle.jvmargs=-Xmx3g
           android.useAndroidX=false
           EOF_FILE_2
           mkdir -p app
@@ -71,6 +71,10 @@ jobs:
                   jvmTarget = "17"
               }
           }
+          dependencies {
+              implementation("com.google.zxing:core:3.5.3")
+          }
+
           EOF_FILE_3
           mkdir -p app/src/main
           cat > app/src/main/AndroidManifest.xml <<'EOF_FILE_4'
@@ -82,6 +86,7 @@ jobs:
               <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
               <uses-permission android:name="android.permission.FOREGROUND_SERVICE_SPECIAL_USE" />
               <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
+              <uses-permission android:name="android.permission.REQUEST_IGNORE_BATTERY_OPTIMIZATIONS" />
               <uses-permission android:name="android.permission.CAMERA" />
               <uses-permission android:name="android.permission.RECORD_AUDIO" />
               <uses-permission android:name="android.permission.MODIFY_AUDIO_SETTINGS" />
@@ -90,6 +95,7 @@ jobs:
               <uses-permission android:name="android.permission.FOREGROUND_SERVICE_CAMERA" />
               <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MICROPHONE" />
               <uses-permission android:name="android.permission.FOREGROUND_SERVICE_LOCATION" />
+              <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MEDIA_PLAYBACK" />
               <uses-feature android:name="android.hardware.camera" android:required="false" />
               <uses-feature android:name="android.hardware.microphone" android:required="false" />
               <uses-feature android:name="android.hardware.location" android:required="false" />
@@ -97,11 +103,43 @@ jobs:
                   android:name="android.permission.WRITE_EXTERNAL_STORAGE"
                   android:maxSdkVersion="28" />
 
+              <queries>
+                  <intent>
+                      <action android:name="android.intent.action.MAIN" />
+                      <category android:name="android.intent.category.LAUNCHER" />
+                  </intent>
+              </queries>
+
               <application
                   android:label="Web Melayang"
                   android:icon="@android:drawable/ic_menu_view"
                   android:theme="@android:style/Theme.DeviceDefault.Light.NoActionBar"
-                  android:usesCleartextTraffic="true">
+                  android:allowBackup="false"
+                  android:networkSecurityConfig="@xml/network_security_config"
+                  android:usesCleartextTraffic="false">
+
+                  <meta-data
+                      android:name="android.webkit.WebView.EnableSafeBrowsing"
+                      android:value="true" />
+
+                  <activity
+                      android:name=".NotesActivity"
+                      android:exported="false"
+                      android:excludeFromRecents="true"
+                      android:taskAffinity=""
+                      android:theme="@android:style/Theme.DeviceDefault.Light.NoActionBar"
+                      android:windowSoftInputMode="adjustResize" />
+
+                  <activity
+                      android:name=".MusicActivity"
+                      android:exported="false"
+                      android:taskAffinity=""
+                      android:theme="@android:style/Theme.DeviceDefault.Light.NoActionBar" />
+
+                  <service
+                      android:name=".MusicService"
+                      android:exported="false"
+                      android:foregroundServiceType="mediaPlayback" />
 
                   <activity
                       android:name=".MainActivity"
@@ -346,13 +384,16 @@ jobs:
               override fun onCreate(savedInstanceState: Bundle?) {
                   super.onCreate(savedInstanceState)
                   prefs = getSharedPreferences("web", MODE_PRIVATE)
+                  Vault.migrate(prefs, "hist")
+                  Vault.migrate(prefs, "favs")
+                  Vault.migrate(prefs, "last")
 
                   val need = mutableListOf<String>()
                   if (Build.VERSION.SDK_INT >= 33) need.add("android.permission.POST_NOTIFICATIONS")
                   if (Build.VERSION.SDK_INT < 29) need.add("android.permission.WRITE_EXTERNAL_STORAGE")
                   if (need.isNotEmpty()) requestPermissions(need.toTypedArray(), 1)
                   if (!prefs.contains("favs")) {
-                      prefs.edit().putString("favs", "https://m.youtube.com\nhttps://www.google.com").apply()
+                      Vault.put(prefs, "favs", "https://m.youtube.com\nhttps://www.google.com")
                   }
 
                   val pad = (24 * resources.displayMetrics.density).toInt()
@@ -363,7 +404,7 @@ jobs:
 
                   input = EditText(this).apply {
                       hint = "Alamat web atau kata pencarian"
-                      setText(prefs.getString("last", "https://www.google.com"))
+                      setText(Vault.get(prefs, "last").ifBlank { "https://www.google.com" })
                       setSingleLine()
                   }
                   val start = Button(this).apply { text = "Mulai melayang" }
@@ -518,6 +559,17 @@ jobs:
                       })
                   }
                   val permBtn = Button(this).apply { text = "Izinkan kamera, mikrofon & lokasi" }
+                  val engines = arrayOf("Google", "DuckDuckGo", "Bing", "Brave", "Ecosia")
+                  val engBtn = Button(this).apply { text = "Mesin pencari: " + engines[prefs.getInt("engine", 0).coerceIn(0, 4)] }
+                  val appBtn = Button(this).apply { text = "Pilih aplikasi favorit (untuk menu titik tiga)" }
+                  appBtn.setOnClickListener { pickFavApps() }
+                  val pcBtn = Button(this).apply { text = "Pusat izin (periksa & minta semua izin)" }
+                  pcBtn.setOnClickListener { showPermCenter() }
+                  engBtn.setOnClickListener {
+                      val n = (prefs.getInt("engine", 0) + 1) % engines.size
+                      prefs.edit().putInt("engine", n).apply()
+                      engBtn.text = "Mesin pencari: " + engines[n]
+                  }
                   permBtn.setOnClickListener {
                       requestPermissions(
                           arrayOf(
@@ -559,7 +611,7 @@ jobs:
                               added++
                           }
                       }
-                      prefs.edit().putString("favs", list.joinToString("\n")).apply()
+                      Vault.put(prefs, "favs", list.joinToString("\n"))
                       refreshFavs()
                       Toast.makeText(this, "Favorit ditambahkan: " + added, Toast.LENGTH_SHORT).show()
                   }
@@ -571,7 +623,7 @@ jobs:
                       val list = favs().toMutableList()
                       if (!list.contains(url)) {
                           list.add(url)
-                          prefs.edit().putString("favs", list.joinToString("\n")).apply()
+                          Vault.put(prefs, "favs", list.joinToString("\n"))
                           refreshFavs()
                       }
                       Toast.makeText(this, "Tersimpan di favorit", Toast.LENGTH_SHORT).show()
@@ -596,7 +648,7 @@ jobs:
                       orientation = LinearLayout.VERTICAL
                       setPadding(pad, pad, pad, pad)
                   }
-                  for (v in listOf<View>(back, stop, htmlBtn, waBtn, waLabel, waGroup, waBubbleBox, lowBox, adBox, deskBox, osLabel, osGroup, fpsTitle, fpsSpin, scaleTitle, scaleSpin, bgBox, autoVidBox, darkBox, adCustomTitle, adCustom, permBtn, accTitle, accStatus, accBtn, expBtn, impBtn)) sl.addView(v)
+                  for (v in listOf<View>(back, stop, htmlBtn, waBtn, waLabel, waGroup, waBubbleBox, lowBox, adBox, deskBox, osLabel, osGroup, fpsTitle, fpsSpin, scaleTitle, scaleSpin, bgBox, autoVidBox, darkBox, adCustomTitle, adCustom, engBtn, appBtn, pcBtn, permBtn, accTitle, accStatus, accBtn, expBtn, impBtn)) sl.addView(v)
                   for (v in shapeViews()) sl.addView(v)
                   sl.setBackgroundColor(paper)
                   styleTree(sl)
@@ -724,7 +776,7 @@ jobs:
               }
 
               private fun favs(): List<String> =
-                  (prefs.getString("favs", "") ?: "").split("\n").filter { it.isNotBlank() }
+                  Vault.get(prefs, "favs").split("\n").filter { it.isNotBlank() }
 
               private fun refreshFavs() {
                   updateShortcuts()
@@ -743,7 +795,7 @@ jobs:
                           setOnLongClickListener {
                               val list = favs().toMutableList()
                               list.remove(url)
-                              prefs.edit().putString("favs", list.joinToString("\n")).apply()
+                              Vault.put(prefs, "favs", list.joinToString("\n"))
                               refreshFavs()
                               true
                           }
@@ -775,7 +827,7 @@ jobs:
                   val j = i + dir
                   if (i < 0 || j < 0 || j >= l.size) return
                   java.util.Collections.swap(l, i, j)
-                  prefs.edit().putString("favs", l.joinToString("\n")).apply()
+                  Vault.put(prefs, "favs", l.joinToString("\n"))
                   refreshFavs()
               }
 
@@ -800,13 +852,13 @@ jobs:
                       return
                   }
                   val url = if (raw == "local:html") raw else normalize(raw)
-                  if (url != "local:html") prefs.edit().putString("last", url).apply()
+                  if (url != "local:html") Vault.put(prefs, "last", url)
                   startForegroundService(Intent(this, FloatService::class.java).putExtra("url", url))
                   moveTaskToBack(true)
               }
 
               private fun runHtml(html: String) {
-                  java.io.File(cacheDir, "page.html").writeText(html)
+                  Vault.encFile(java.io.File(cacheDir, "page.html"), html)
                   launch("local:html")
               }
 
@@ -817,7 +869,7 @@ jobs:
                       minLines = 8
                       maxLines = 16
                       gravity = Gravity.TOP
-                      if (f.exists() && f.length() < 200000) setText(f.readText())
+                      if (f.exists() && f.length() < 400000) setText(Vault.decFile(f))
                   }
                   android.app.AlertDialog.Builder(this)
                       .setTitle("Jalankan HTML")
@@ -881,12 +933,137 @@ jobs:
                   }
               }
 
+              private fun granted(p: String): Boolean = checkSelfPermission(p) == android.content.pm.PackageManager.PERMISSION_GRANTED
+
+              private fun runtimePerms(): List<Pair<String, String>> {
+                  val l = mutableListOf(
+                      "android.permission.CAMERA" to "Kamera",
+                      "android.permission.RECORD_AUDIO" to "Mikrofon",
+                      "android.permission.ACCESS_FINE_LOCATION" to "Lokasi"
+                  )
+                  if (Build.VERSION.SDK_INT >= 33) l.add("android.permission.POST_NOTIFICATIONS" to "Notifikasi")
+                  if (Build.VERSION.SDK_INT < 29) l.add("android.permission.WRITE_EXTERNAL_STORAGE" to "Penyimpanan")
+                  return l
+              }
+
+              private fun notifListenerOn(): Boolean {
+                  val s = Settings.Secure.getString(contentResolver, "enabled_notification_listeners") ?: ""
+                  return s.contains(packageName)
+              }
+
+              private fun accessibilityOn(): Boolean {
+                  val s = Settings.Secure.getString(contentResolver, Settings.Secure.ENABLED_ACCESSIBILITY_SERVICES) ?: ""
+                  return s.contains(packageName)
+              }
+
+              private fun batteryFree(): Boolean {
+                  val pm = getSystemService(POWER_SERVICE) as android.os.PowerManager
+                  return pm.isIgnoringBatteryOptimizations(packageName)
+              }
+
+              private fun mark(ok: Boolean): String = if (ok) "\u2705 " else "\u274C "
+
+              override fun onRequestPermissionsResult(requestCode: Int, permissions: Array<out String>, grantResults: IntArray) {
+                  super.onRequestPermissionsResult(requestCode, permissions, grantResults)
+                  if (requestCode == 3) showPermCenter()
+              }
+
+              private fun showPermCenter() {
+                  val rp = runtimePerms()
+                  val sb = StringBuilder()
+                  sb.append("Izin dengan pop-up:\n")
+                  for ((p, n) in rp) sb.append(mark(granted(p))).append(n).append("\n")
+                  sb.append("\nIzin lewat layar pengaturan:\n")
+                  sb.append(mark(Settings.canDrawOverlays(this))).append("Tampil di atas aplikasi lain\n")
+                  sb.append(mark(notifListenerOn())).append("Akses notifikasi (bubble WhatsApp)\n")
+                  sb.append(mark(accessibilityOn())).append("Aksesibilitas (tombol sistem)\n")
+                  sb.append(mark(batteryFree())).append("Bebas hemat baterai (agar jendela tidak dimatikan sistem)\n")
+                  android.app.AlertDialog.Builder(this)
+                      .setTitle("Pusat izin")
+                      .setMessage(sb.toString())
+                      .setPositiveButton("Minta izin (pop-up)") { _, _ ->
+                          val miss = rp.map { it.first }.filter { !granted(it) }
+                          if (miss.isEmpty()) {
+                              Toast.makeText(this, "Semua izin pop-up sudah diberikan", Toast.LENGTH_SHORT).show()
+                          } else {
+                              requestPermissions(miss.toTypedArray(), 3)
+                          }
+                      }
+                      .setNeutralButton("Izin khusus") { _, _ -> showSpecialPerms() }
+                      .setNegativeButton("Tutup", null)
+                      .show()
+              }
+
+              private fun showSpecialPerms() {
+                  val names = arrayOf(
+                      "Tampil di atas aplikasi lain",
+                      "Akses notifikasi",
+                      "Aksesibilitas",
+                      "Bebas hemat baterai (pop-up sistem)"
+                  )
+                  android.app.AlertDialog.Builder(this)
+                      .setTitle("Izin khusus")
+                      .setItems(names) { _, i ->
+                          try {
+                              val target = when (i) {
+                                  0 -> Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION, Uri.parse("package:" + packageName))
+                                  1 -> Intent(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS)
+                                  2 -> Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS)
+                                  else -> Intent(Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS, Uri.parse("package:" + packageName))
+                              }
+                              startActivity(target)
+                          } catch (e: Exception) {
+                              Toast.makeText(this, "Tidak bisa membuka pengaturan ini", Toast.LENGTH_LONG).show()
+                          }
+                      }
+                      .setNegativeButton("Kembali") { _, _ -> showPermCenter() }
+                      .show()
+              }
+
+
+              private fun pickFavApps() {
+                  val pm = packageManager
+                  val q = Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER)
+                  val apps = pm.queryIntentActivities(q, 0)
+                      .map { it.activityInfo.packageName to it.loadLabel(pm).toString() }
+                      .filter { it.first != packageName }
+                      .distinctBy { it.first }
+                      .sortedBy { it.second.lowercase() }
+                  if (apps.isEmpty()) {
+                      Toast.makeText(this, "Tidak ada aplikasi yang bisa ditampilkan", Toast.LENGTH_SHORT).show()
+                      return
+                  }
+                  val chosen = (prefs.getString("appfavs", "") ?: "").split("\n").filter { it.isNotBlank() }.toMutableSet()
+                  val checked = BooleanArray(apps.size) { chosen.contains(apps[it].first) }
+                  android.app.AlertDialog.Builder(this)
+                      .setTitle("Aplikasi favorit")
+                      .setMultiChoiceItems(apps.map { it.second }.toTypedArray(), checked) { _, i, on ->
+                          if (on) chosen.add(apps[i].first) else chosen.remove(apps[i].first)
+                      }
+                      .setPositiveButton("Simpan") { _, _ ->
+                          prefs.edit().putString("appfavs", chosen.joinToString("\n")).apply()
+                          Toast.makeText(this, "Favorit tersimpan: " + chosen.size + " aplikasi", Toast.LENGTH_SHORT).show()
+                      }
+                      .setNegativeButton("Batal", null)
+                      .show()
+              }
+
+
+              private fun searchBase(): String = when (prefs.getInt("engine", 0)) {
+                  1 -> "https://duckduckgo.com/?q="
+                  2 -> "https://www.bing.com/search?q="
+                  3 -> "https://search.brave.com/search?q="
+                  4 -> "https://www.ecosia.org/search?q="
+                  else -> "https://www.google.com/search?q="
+              }
+
               private fun normalize(raw: String): String {
                   val t = raw.trim()
                   if (t.isEmpty()) return "https://www.google.com"
-                  if (t.startsWith("http://") || t.startsWith("https://")) return t
+                  if (t.startsWith("https://")) return t
+                  if (t.startsWith("http://")) return "https://" + t.removePrefix("http://")
                   if (!t.contains(" ") && t.contains(".")) return "https://" + t
-                  return "https://www.google.com/search?q=" + Uri.encode(t)
+                  return searchBase() + Uri.encode(t)
               }
           }
           EOF_FILE_7
@@ -1003,7 +1180,17 @@ jobs:
               private var videoSaved = IntArray(2)
               private var blobAllowedUntil = 0L
               private val bridge = Bridge()
-              private lateinit var lp: WindowManager.LayoutParams
+              private var autoRefMs = 0L
+              private var autoStopMin = 0
+              private val autoRefRun = object : Runnable {
+                  override fun run() {
+                      if (autoRefMs > 0L) {
+                          if (shown && !minimized) web?.reload()
+                          ui.postDelayed(this, autoRefMs)
+                      }
+                  }
+              }
+              private val autoStopRun = Runnable { stopSelf() }              private lateinit var lp: WindowManager.LayoutParams
               private val prefs: SharedPreferences by lazy { getSharedPreferences("web", MODE_PRIVATE) }
 
               inner class Bridge {
@@ -1488,10 +1675,11 @@ jobs:
 
               private fun normalizeUrl(raw: String): String {
                   val t = raw.trim()
-                  if (t.isEmpty()) return "https://www.google.com"
-                  if (t.startsWith("http://") || t.startsWith("https://")) return t
+                  if (t.isEmpty()) return homeUrl()
+                  if (t.startsWith("https://")) return t
+                  if (t.startsWith("http://")) return "https://" + t.removePrefix("http://")
                   if (!t.contains(" ") && t.contains(".")) return "https://" + t
-                  return "https://www.google.com/search?q=" + Uri.encode(t)
+                  return searchBase() + Uri.encode(t)
               }
 
               private fun tabOf(v: WebView?): Tab? = tabs.firstOrNull { it.web === v }
@@ -1504,10 +1692,10 @@ jobs:
                   }
                   if (url == "local:html") {
                       val f = java.io.File(cacheDir, "page.html")
-                      val html = if (f.exists()) f.readText() else "<p>HTML tidak ditemukan</p>"
+                      val html = if (f.exists()) Vault.decFile(f).ifBlank { "<p>HTML tidak ditemukan</p>" } else "<p>HTML tidak ditemukan</p>"
                       web?.loadDataWithBaseURL("https://local.page/", html, "text/html", "utf-8", null)
                   } else {
-                      web?.loadUrl(url)
+                      web?.loadUrl(if (url.startsWith("http://")) "https://" + url.removePrefix("http://") else url)
                   }
               }
 
@@ -1606,7 +1794,7 @@ jobs:
 
               // ---------- Riwayat, zoom teks, bagikan, tempel ----------
 
-              private fun history(): List<String> = (prefs.getString("hist", "") ?: "").split("\n").filter { it.isNotBlank() }
+              private fun history(): List<String> = Vault.get(prefs, "hist").split("\n").filter { it.isNotBlank() }
 
               private fun addHistory(u: String?) {
                   if (u == null || !(u.startsWith("http://") || u.startsWith("https://"))) return
@@ -1614,14 +1802,14 @@ jobs:
                   val l = history().toMutableList()
                   l.remove(u)
                   l.add(0, u)
-                  prefs.edit().putString("hist", l.take(100).joinToString("\n")).apply()
+                  Vault.put(prefs, "hist", l.take(100).joinToString("\n"))
               }
 
-              private fun favsList(): List<String> = (prefs.getString("favs", "") ?: "").split("\n").filter { it.isNotBlank() }
+              private fun favsList(): List<String> = Vault.get(prefs, "favs").split("\n").filter { it.isNotBlank() }
 
               private fun hostOf(w: WebView?): String = FavIcons.host(w?.url ?: "")
 
-              private fun textZoomOf(w: WebView?): Int = prefs.getInt("tz:" + hostOf(w), 100)
+              private fun textZoomOf(w: WebView?): Int = prefs.getInt("tz:" + Vault.hid(hostOf(w)), 100)
 
               private fun applyTextZoom(w: WebView?) {
                   w?.settings?.textZoom = textZoomOf(w)
@@ -1632,7 +1820,7 @@ jobs:
                   val steps = intArrayOf(80, 100, 125, 150, 175)
                   val c = textZoomOf(w)
                   val n = steps.firstOrNull { it > c } ?: steps[0]
-                  prefs.edit().putInt("tz:" + hostOf(w), n).apply()
+                  prefs.edit().putInt("tz:" + Vault.hid(hostOf(w)), n).apply()
                   applyTextZoom(w)
                   toast("Ukuran teks " + n + "%")
               }
@@ -1649,26 +1837,6 @@ jobs:
                   }
               }
 
-              private fun pasteAndGo() {
-                  val cm = getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
-                  val t = try {
-                      cm.primaryClip?.getItemAt(0)?.coerceToText(this)?.toString()
-                  } catch (e: Exception) {
-                      null
-                  }
-                  if (!t.isNullOrBlank()) {
-                      loadTarget(normalizeUrl(t))
-                      return
-                  }
-                  showUrlBar(true)
-                  val et = urlEt ?: return
-                  et.postDelayed({
-                      et.requestFocus()
-                      et.selectAll()
-                      et.onTextContextMenuItem(android.R.id.paste)
-                      toast("Tekan Enter untuk membuka")
-                  }, 500)
-              }
 
               // ---------- Fitur tambahan menu titik tiga ----------
 
@@ -1872,7 +2040,7 @@ jobs:
                   val ws = android.webkit.WebStorage.getInstance()
                   ws.deleteOrigin("https://" + host)
                   ws.deleteOrigin("http://" + host)
-                  prefs.edit().putString("hist", history().filter { FavIcons.host(it) != host }.joinToString("\n")).apply()
+                  Vault.put(prefs, "hist", history().filter { FavIcons.host(it) != host }.joinToString("\n"))
                   toast("Data " + host + " dihapus")
               }
 
@@ -1927,7 +2095,7 @@ jobs:
                       return
                   }
                   l.add(u)
-                  prefs.edit().putString("favs", l.joinToString("\n")).apply()
+                  Vault.put(prefs, "favs", l.joinToString("\n"))
                   toast("Disimpan ke favorit")
               }
 
@@ -2114,7 +2282,7 @@ jobs:
                   val t = raw.trim()
                   if (t.isEmpty()) return
                   val u = normalizeUrl(t)
-                  prefs.edit().putString("last", u).apply()
+                  Vault.put(prefs, "last", u)
                   showUrlBar(false)
                   loadTarget(u)
               }
@@ -2290,7 +2458,7 @@ jobs:
                   for (url in list) {
                       val row = panelRow(box, FavIcons.host(url)) {
                           hidePanel()
-                          prefs.edit().putString("last", url).apply()
+                          Vault.put(prefs, "last", url)
                           loadTarget(url)
                       }
                       FavIcons.load(this, url) { bm ->
@@ -2315,7 +2483,7 @@ jobs:
                           hidePanel()
                           loadTarget(u)
                       }) {
-                          prefs.edit().putString("hist", history().filter { it != u }.joinToString("\n")).apply()
+                          Vault.put(prefs, "hist", history().filter { it != u }.joinToString("\n"))
                           hidePanel()
                           toggleHistory()
                       }
@@ -2325,7 +2493,7 @@ jobs:
               private fun toggleTabs(): Unit = showPanel("tabs") { box ->
                   panelRow(box, "\u2795  Tab baru") {
                       hidePanel()
-                      newTab("https://www.google.com")
+                      newTab(homeUrl())
                   }
                   for ((i, t) in tabs.withIndex()) {
                       val title = t.web.title?.takeIf { it.isNotBlank() } ?: t.web.url ?: ("Tab " + (i + 1))
@@ -2369,7 +2537,7 @@ jobs:
                   panelRow(box, "\u2014 Halaman \u2014") {}
                   item("\uD83D\uDD0E  Alamat / cari") { toggleUrlBar() }
                   item("\uD83D\uDD0D  Cari di halaman") { toggleFind() }
-                  item("\uD83D\uDCCB  Tempel & buka") { pasteAndGo() }
+                  item("\uD83D\uDCD3  Buku catatan") { openNotes() }
                   item("\u25B6  Maju") { web?.let { if (it.canGoForward()) it.goForward() } }
                   item("\u2B06  Ke atas halaman") { scrollPage(true) }
                   item("\u2B07  Ke bawah halaman") { scrollPage(false) }
@@ -2379,9 +2547,17 @@ jobs:
                   item("\uD83D\uDD17  Bagikan tautan") { shareUrl() }
                   item("\uD83D\uDCCE  Salin tautan") { copyUrl() }
                   item("\uD83C\uDF10  Buka di browser luar") { openExternal() }
+                  item("\uD83D\uDCD6  Mode baca") { readerMode() }
+                  item("\uD83D\uDCCF  Perkiraan waktu baca") { readingTime() }
+                  item("\uD83E\uDDF9  Sembunyikan elemen mengganggu (ketuk elemen)") { toggleHideElements() }
+                  item("\uD83D\uDCDC  Gulir otomatis: " + scrollNames[autoScrollIdx]) { cycleAutoScroll() }
+                  item("\uD83D\uDCF8  Simpan tangkapan halaman ke Download") { shotPage() }
+                  item("\uD83D\uDCF2  Kode QR tautan ini") { showQr() }
+                  item("\uD83C\uDFE0  Jadikan halaman ini halaman awal") { setHome() }
+                  item("\uD83C\uDF0D  Terjemahkan halaman ke Indonesia") { translatePage() }
                   panelRow(box, "\u2014 Tab \u2014") {}
                   item("\uD83D\uDDC2  Tab (" + tabs.size + ")") { toggleTabs() }
-                  item("\u2795  Tab baru") { newTab("https://www.google.com") }
+                  item("\u2795  Tab baru") { newTab(homeUrl()) }
                   item("\uD83D\uDD76  Tab privat baru") { newPrivateTab("https://www.google.com") }
                   item("\u2716  Tutup tab ini") { closeTab(cur) }
                   if (tabs.size > 1) item("\u2716  Tutup tab lain") { closeOtherTabs() }
@@ -2420,6 +2596,25 @@ jobs:
                       web?.reload()
                   }
                   item("\uD83D\uDDD1  Data situs (hapus satu per satu)") { toggleSites() }
+                  item((if (prefs.getBoolean("block3p", true)) "\uD83C\uDF6A  Izinkan" else "\uD83C\uDF6A  Blokir") + " cookie pihak ketiga") { toggle3p() }
+                  item("\uD83E\uDDF9  Hapus semua jejak (cookie, cache, riwayat)") { clearAllTraces() }
+                  item("\uD83D\uDD04  Muat ulang otomatis: " + (if (autoRefMs == 0L) "mati" else (autoRefMs / 1000L).toString() + " dtk")) { cycleAutoRefresh() }
+                  item("\u23F2  Tutup jendela otomatis: " + (if (autoStopMin == 0) "mati" else autoStopMin.toString() + " menit")) { cycleAutoStop() }
+                  item("\uD83D\uDCD3  Simpan halaman ini ke buku catatan") { savePageToNotes() }
+                  item("\uD83D\uDCDD  Simpan teks halaman ke buku catatan") { savePageText() }
+                  item("\uD83C\uDF05  Filter hangat malam: " + tintNames[prefs.getInt("tint", 0).coerceIn(0, 3)]) { cycleTint() }
+                  item("\uD83D\uDE34  Timer tidur media: " + (if (sleepMin == 0) "mati" else sleepMin.toString() + " menit")) { cycleSleep() }
+                  item("\u23F8  Jeda semua media di halaman") { pauseAllMedia() }
+                  item("\uD83D\uDCCB  Hapus isi papan klip") { clearClipboardNow() }
+                  panelRow(box, "\u2014 Musik & suara \u2014") {}
+                  item("\uD83C\uDFB5  Pemutar musik") { openMusic() }
+                  item(if (MusicState.playing) "\u23F8  Jeda musik" else "\u25B6  Putar musik") { musicCmd(MusicService.A_TOGGLE) }
+                  item("\u23ED  Lagu berikutnya") { musicCmd(MusicService.A_NEXT) }
+                  panelRow(box, "\uD83D\uDD0A  Volume naik") { adjustVol(android.media.AudioManager.ADJUST_RAISE) }
+                  panelRow(box, "\uD83D\uDD09  Volume turun") { adjustVol(android.media.AudioManager.ADJUST_LOWER) }
+                  panelRow(box, "\u2014 Aplikasi \u2014") {}
+                  item("\u2B50  Aplikasi favorit") { toggleApps(true) }
+                  item("\uD83D\uDCF1  Semua aplikasi") { toggleApps(false) }
                   panelRow(box, "\u2014 Tombol sistem (aksesibilitas) \u2014") {}
                   item("\u25C0  Kembali (sistem)") { sys(AccSvc.GLOBAL_ACTION_BACK) }
                   item("\u2302  Layar utama") { sys(AccSvc.GLOBAL_ACTION_HOME) }
@@ -2428,7 +2623,472 @@ jobs:
                   if (Build.VERSION.SDK_INT >= 28) item("\uD83D\uDCF7  Tangkapan layar") { sys(AccSvc.GLOBAL_ACTION_TAKE_SCREENSHOT) }
               }
 
+              // ---------- Buka aplikasi lain ----------
+
+              private fun pinnedApps(): List<String> =
+                  (prefs.getString("appfavs", "") ?: "").split("\n").filter { it.isNotBlank() }
+
+              private fun togglePin(pkg: String) {
+                  val l = pinnedApps().toMutableList()
+                  if (!l.remove(pkg)) l.add(pkg)
+                  prefs.edit().putString("appfavs", l.joinToString("\n")).apply()
+              }
+
+              private fun launchableApps(): List<Pair<String, String>> {
+                  val pm = packageManager
+                  val q = Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER)
+                  return try {
+                      pm.queryIntentActivities(q, 0)
+                          .map { it.activityInfo.packageName to it.loadLabel(pm).toString() }
+                          .filter { it.first != packageName }
+                          .distinctBy { it.first }
+                          .sortedBy { it.second.lowercase() }
+                  } catch (e: Exception) {
+                      emptyList()
+                  }
+              }
+
+              private fun launchApp(pkg: String) {
+                  hidePanel()
+                  val i = packageManager.getLaunchIntentForPackage(pkg)
+                  if (i == null) {
+                      toast("Aplikasi tidak bisa dibuka")
+                      return
+                  }
+                  try {
+                      i.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                      startActivity(i)
+                  } catch (e: Exception) {
+                      toast("Gagal membuka aplikasi")
+                  }
+              }
+
+              private fun toggleApps(onlyPinned: Boolean): Unit = showPanel(if (onlyPinned) "appfav" else "appall") { box ->
+                  val pm = packageManager
+                  val pins = pinnedApps()
+                  val all = launchableApps()
+                  val ordered = if (onlyPinned) {
+                      all.filter { pins.contains(it.first) }
+                  } else {
+                      all.sortedWith(compareByDescending<Pair<String, String>> { pins.contains(it.first) }.thenBy { it.second.lowercase() })
+                  }
+                  if (onlyPinned) {
+                      if (ordered.isEmpty()) panelRow(box, "Belum ada favorit. Tahan nama aplikasi di Semua aplikasi, atau pilih dari Setting beranda.") {}
+                  } else {
+                      panelRow(box, "Ketuk untuk buka, tahan untuk pasang/lepas favorit") {}
+                      if (ordered.isEmpty()) panelRow(box, "Daftar aplikasi tidak tersedia di HP ini") {}
+                  }
+                  var last = ""
+                  for ((pkg, label) in ordered) {
+                      val pinned = pins.contains(pkg)
+                      if (!onlyPinned) {
+                          val key = if (pinned) "\u2605" else label.take(1).uppercase()
+                          if (key != last) {
+                              last = key
+                              panelRow(box, "\u2014 " + (if (key == "\u2605") "Favorit" else key) + " \u2014") {}
+                          }
+                      }
+                      val row = panelRow(box, (if (pinned && !onlyPinned) "\u2B50 " else "") + label, {
+                          togglePin(pkg)
+                          hidePanel()
+                          toggleApps(onlyPinned)
+                      }) { launchApp(pkg) }
+                      try {
+                          val d = pm.getApplicationIcon(pkg)
+                          d.setBounds(0, 0, dp(28), dp(28))
+                          row.setCompoundDrawablesRelative(d, null, null, null)
+                      } catch (e: Exception) {
+                      }
+                  }
+              }
+
+
+              // ---------- 10 fitur baru ----------
+
+              private val scrollNames = arrayOf("mati", "pelan", "sedang", "cepat", "sangat cepat")
+              private val scrollSteps = intArrayOf(0, 1, 2, 4, 8)
+              private var autoScrollIdx = 0
+              private val autoScrollRun = object : Runnable {
+                  override fun run() {
+                      val s = scrollSteps[autoScrollIdx]
+                      if (s <= 0) return
+                      web?.evaluateJavascript("window.scrollBy(0," + s + ");", null)
+                      ui.postDelayed(this, 50L)
+                  }
+              }
+
+              private fun cycleAutoScroll() {
+                  autoScrollIdx = (autoScrollIdx + 1) % scrollSteps.size
+                  ui.removeCallbacks(autoScrollRun)
+                  if (autoScrollIdx > 0) ui.postDelayed(autoScrollRun, 50L)
+                  toast("Gulir otomatis: " + scrollNames[autoScrollIdx])
+              }
+
+              private fun homeUrl(): String {
+                  val u = prefs.getString("homeurl", null)
+                  return if (u != null && u.startsWith("https://")) u else "https://www.google.com"
+              }
+
+              private fun searchBase(): String = when (prefs.getInt("engine", 0)) {
+                  1 -> "https://duckduckgo.com/?q="
+                  2 -> "https://www.bing.com/search?q="
+                  3 -> "https://search.brave.com/search?q="
+                  4 -> "https://www.ecosia.org/search?q="
+                  else -> "https://www.google.com/search?q="
+              }
+
+              private fun setHome() {
+                  val u = web?.url ?: return
+                  if (!u.startsWith("https://")) {
+                      toast("Hanya halaman https yang bisa jadi halaman awal")
+                      return
+                  }
+                  prefs.edit().putString("homeurl", u).apply()
+                  toast("Halaman awal: " + FavIcons.host(u))
+              }
+
+              private fun shotPage() {
+                  val w = web ?: return
+                  if (w.width <= 0 || w.height <= 0) {
+                      toast("Halaman belum siap")
+                      return
+                  }
+                  try {
+                      val bmp = Bitmap.createBitmap(w.width, w.height, Bitmap.Config.ARGB_8888)
+                      w.draw(android.graphics.Canvas(bmp))
+                      val bos = java.io.ByteArrayOutputStream()
+                      bmp.compress(Bitmap.CompressFormat.PNG, 100, bos)
+                      bmp.recycle()
+                      val name = "halaman-" + System.currentTimeMillis() + ".png"
+                      saveBytes(name, "image/png", bos.toByteArray())
+                      toast("Tersimpan di Download: " + name)
+                  } catch (e: Throwable) {
+                      toast("Gagal menyimpan tangkapan halaman")
+                  }
+              }
+
+              private val tintNames = arrayOf("mati", "ringan", "sedang", "kuat")
+              private var tintView: View? = null
+
+              private fun applyTint() {
+                  val r = root ?: return
+                  val lvl = prefs.getInt("tint", 0).coerceIn(0, 3)
+                  var v = tintView
+                  if (lvl == 0) {
+                      if (v != null) (v.parent as? android.view.ViewGroup)?.removeView(v)
+                      return
+                  }
+                  if (v == null) {
+                      v = View(this)
+                      v.isClickable = false
+                      v.isFocusable = false
+                      tintView = v
+                  }
+                  val a = intArrayOf(0, 0x33, 0x55, 0x77)[lvl]
+                  v.setBackgroundColor(Color.argb(a, 255, 140, 0))
+                  if (v.parent !== r) {
+                      (v.parent as? android.view.ViewGroup)?.removeView(v)
+                      r.addView(v, FrameLayout.LayoutParams(-1, -1))
+                  }
+              }
+
+              private fun cycleTint() {
+                  val n = (prefs.getInt("tint", 0) + 1) % 4
+                  prefs.edit().putInt("tint", n).apply()
+                  applyTint()
+                  toast("Filter hangat malam: " + tintNames[n])
+              }
+
+              private var sleepMin = 0
+              private val sleepRun = Runnable {
+                  sleepMin = 0
+                  pauseAllMedia()
+                  if (MusicState.playing) musicCmd(MusicService.A_TOGGLE)
+                  toast("Timer tidur selesai, media dijeda")
+              }
+
+              private fun cycleSleep() {
+                  val steps = intArrayOf(0, 10, 20, 30, 60)
+                  val i = steps.indexOf(sleepMin)
+                  sleepMin = steps[(i + 1) % steps.size]
+                  ui.removeCallbacks(sleepRun)
+                  if (sleepMin > 0) ui.postDelayed(sleepRun, sleepMin * 60000L)
+                  toast(if (sleepMin == 0) "Timer tidur mati" else "Media dijeda otomatis dalam " + sleepMin + " menit")
+              }
+
+              private fun savePageText() {
+                  val w = web ?: return
+                  val u = w.url ?: return
+                  if (!u.startsWith("https://")) {
+                      toast("Hanya halaman https yang bisa disimpan")
+                      return
+                  }
+                  if (waMode) {
+                      toast("Tidak tersedia di WhatsApp Web")
+                      return
+                  }
+                  val title = (w.title ?: "").ifBlank { FavIcons.host(u) }
+                  w.evaluateJavascript("(function(){try{return (document.body.innerText||'').substring(0,6000)}catch(e){return ''}})()") { raw ->
+                      try {
+                          val txt = ((org.json.JSONTokener(raw ?: "\"\"").nextValue() as? String) ?: "").trim()
+                          if (txt.isEmpty()) {
+                              toast("Tidak ada teks di halaman")
+                          } else {
+                              val arr = org.json.JSONArray(Vault.get(prefs, "notes").ifBlank { "[]" })
+                              val o = org.json.JSONObject()
+                              o.put("t", "Teks: " + title)
+                              o.put("b", u + "\n\n" + txt)
+                              o.put("ts", System.currentTimeMillis())
+                              val n = org.json.JSONArray()
+                              n.put(o)
+                              for (i in 0 until arr.length()) n.put(arr.getJSONObject(i))
+                              Vault.put(prefs, "notes", n.toString())
+                              toast("Teks halaman tersimpan di buku catatan")
+                          }
+                      } catch (e: Exception) {
+                          toast("Gagal menyimpan teks halaman")
+                      }
+                  }
+              }
+
+              private fun showQr() {
+                  val u = web?.url ?: return
+                  if (!u.startsWith("https://")) {
+                      toast("Hanya halaman https yang bisa dibuat kode QR")
+                      return
+                  }
+                  val bmp: Bitmap? = try {
+                      val size = 512
+                      val m = com.google.zxing.qrcode.QRCodeWriter().encode(u, com.google.zxing.BarcodeFormat.QR_CODE, size, size)
+                      val px = IntArray(size * size)
+                      for (y in 0 until size) for (x in 0 until size) px[y * size + x] = if (m.get(x, y)) Color.BLACK else Color.WHITE
+                      val b = Bitmap.createBitmap(size, size, Bitmap.Config.ARGB_8888)
+                      b.setPixels(px, 0, size, 0, 0, size, size)
+                      b
+                  } catch (e: Exception) {
+                      null
+                  }
+                  if (bmp == null) {
+                      toast("Tautan terlalu panjang untuk kode QR")
+                      return
+                  }
+                  showPanel("qr") { box ->
+                      panelRow(box, "\uD83D\uDCF2  Pindai dengan HP lain untuk membuka:") {}
+                      val iv = android.widget.ImageView(this).apply {
+                          setImageBitmap(bmp)
+                          setBackgroundColor(Color.WHITE)
+                          setPadding(dp(8), dp(8), dp(8), dp(8))
+                      }
+                      box.addView(iv, LinearLayout.LayoutParams(dp(230), dp(230)).apply {
+                          gravity = Gravity.CENTER_HORIZONTAL
+                          topMargin = dp(6)
+                          bottomMargin = dp(6)
+                      })
+                      panelRow(box, FavIcons.host(u)) {}
+                      panelRow(box, "\u2716  Tutup") { hidePanel() }
+                  }
+              }
+
+              private val hideJs: String = """(function(){
+              if(window.__hideOn){window.__hideOn=false;document.removeEventListener('click',window.__hideH,true);return 'off'}
+              window.__hideOn=true;
+              window.__hideH=function(e){e.preventDefault();e.stopPropagation();var t=e.target;if(t&&t!==document.body&&t!==document.documentElement){t.style.setProperty('display','none','important')}};
+              document.addEventListener('click',window.__hideH,true);
+              return 'on'})()"""
+
+              private fun toggleHideElements() {
+                  val w = web ?: return
+                  w.evaluateJavascript(hideJs) { raw ->
+                      if (raw != null && raw.contains("\"on\"")) {
+                          toast("Ketuk elemen yang mau disembunyikan. Pilih menu ini lagi untuk selesai")
+                      } else {
+                          toast("Selesai. Muat ulang halaman untuk mengembalikan elemen")
+                      }
+                  }
+              }
+
+              private fun readingTime() {
+                  val w = web ?: return
+                  w.evaluateJavascript("(function(){try{var t=(document.body.innerText||'').trim();return t?t.split(/\\s+/).length:0}catch(e){return 0}})()") { raw ->
+                      val n = raw?.trim()?.toIntOrNull() ?: 0
+                      if (n <= 0) {
+                          toast("Tidak ada teks untuk dihitung")
+                      } else {
+                          val menit = Math.max(1, (n + 199) / 200)
+                          toast("Sekitar " + n + " kata, kira-kira " + menit + " menit baca")
+                      }
+                  }
+              }
+
+
+              // ---------- Catatan, musik, volume, dan fitur tambahan ----------
+
+              private val readerJs: String = """(function(){try{
+          var el=document.querySelector('article')||document.querySelector('main')||document.querySelector('[role=main]');
+          if(!el){var best=null,bl=0;document.querySelectorAll('div,section').forEach(function(d){var l=0;for(var k=0;k<d.children.length;k++){if(d.children[k].tagName==='P'){l+=d.children[k].innerText.length}}if(l>bl){bl=l;best=d}});el=best}
+          if(!el){return}
+          var c=el.cloneNode(true);
+          c.querySelectorAll('script,style,iframe,form,nav,aside,footer,noscript,button,svg,video,audio,object,embed').forEach(function(n){n.remove()});
+          c.querySelectorAll('*').forEach(function(n){[].slice.call(n.attributes).forEach(function(a){if(a.name.indexOf('on')===0){n.removeAttribute(a.name)}})});
+          var t=document.title;
+          document.body.innerHTML='';
+          var w=document.createElement('div');
+          w.style.cssText='max-width:42em;margin:0 auto;padding:16px;font:18px/1.7 Georgia,serif;color:#3E2723';
+          var h=document.createElement('h2');
+          h.textContent=t;
+          w.appendChild(h);
+          w.appendChild(c);
+          document.body.appendChild(w);
+          document.body.style.background='#F3E7CB';
+          document.documentElement.style.background='#F3E7CB';
+          window.scrollTo(0,0);
+          }catch(e){}})();"""
+
+              private var clearArmedAt = 0L
+
+              private fun openNotes() {
+                  minimize()
+                  try {
+                      startActivity(Intent(this, NotesActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+                  } catch (e: Exception) {
+                      toast("Gagal membuka buku catatan")
+                  }
+              }
+
+              private fun openMusic() {
+                  minimize()
+                  try {
+                      startActivity(Intent(this, MusicActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+                  } catch (e: Exception) {
+                      toast("Gagal membuka pemutar musik")
+                  }
+              }
+
+              private fun musicCmd(a: String) {
+                  try {
+                      startForegroundService(Intent(this, MusicService::class.java).setAction(a))
+                  } catch (e: Exception) {
+                      toast("Gagal menjalankan pemutar musik")
+                  }
+              }
+
+              private fun adjustVol(dir: Int) {
+                  val am = getSystemService(Context.AUDIO_SERVICE) as android.media.AudioManager
+                  am.adjustStreamVolume(android.media.AudioManager.STREAM_MUSIC, dir, android.media.AudioManager.FLAG_SHOW_UI)
+              }
+
+              private fun readerMode() {
+                  val w = web ?: return
+                  if (waMode) {
+                      toast("Mode baca tidak tersedia di WhatsApp Web")
+                      return
+                  }
+                  w.evaluateJavascript(readerJs, null)
+                  toast("Mode baca aktif. Muat ulang halaman untuk keluar")
+              }
+
+              private fun translatePage() {
+                  val u = web?.url ?: return
+                  if (!u.startsWith("https://")) return
+                  loadTarget("https://translate.google.com/translate?sl=auto&tl=id&u=" + Uri.encode(u))
+              }
+
+              private fun cycleAutoRefresh() {
+                  val steps = longArrayOf(0L, 30000L, 60000L, 300000L)
+                  val i = steps.indexOf(autoRefMs)
+                  autoRefMs = steps[(i + 1) % steps.size]
+                  ui.removeCallbacks(autoRefRun)
+                  if (autoRefMs > 0L) ui.postDelayed(autoRefRun, autoRefMs)
+                  toast(if (autoRefMs == 0L) "Muat ulang otomatis mati" else "Muat ulang tiap " + (autoRefMs / 1000L) + " detik")
+              }
+
+              private fun cycleAutoStop() {
+                  val steps = intArrayOf(0, 15, 30, 60)
+                  val i = steps.indexOf(autoStopMin)
+                  autoStopMin = steps[(i + 1) % steps.size]
+                  ui.removeCallbacks(autoStopRun)
+                  if (autoStopMin > 0) ui.postDelayed(autoStopRun, autoStopMin * 60000L)
+                  toast(if (autoStopMin == 0) "Penutup otomatis mati" else "Jendela ditutup otomatis dalam " + autoStopMin + " menit")
+              }
+
+              private fun savePageToNotes() {
+                  val w = web ?: return
+                  val u = w.url ?: return
+                  if (!u.startsWith("https://")) {
+                      toast("Hanya halaman https yang bisa disimpan")
+                      return
+                  }
+                  try {
+                      val arr = org.json.JSONArray(Vault.get(prefs, "notes").ifBlank { "[]" })
+                      val o = org.json.JSONObject()
+                      o.put("t", (w.title ?: "").ifBlank { FavIcons.host(u) })
+                      o.put("b", u)
+                      o.put("ts", System.currentTimeMillis())
+                      val n = org.json.JSONArray()
+                      n.put(o)
+                      for (i in 0 until arr.length()) n.put(arr.getJSONObject(i))
+                      Vault.put(prefs, "notes", n.toString())
+                      toast("Tersimpan di buku catatan")
+                  } catch (e: Exception) {
+                      toast("Gagal menyimpan ke buku catatan")
+                  }
+              }
+
+              private fun pauseAllMedia() {
+                  for (t in tabs) {
+                      t.web.evaluateJavascript("document.querySelectorAll('video,audio').forEach(function(m){try{m.pause()}catch(e){}});", null)
+                  }
+                  toast("Semua media dijeda")
+              }
+
+              private fun clearClipboardNow() {
+                  val cm = getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+                  try {
+                      if (Build.VERSION.SDK_INT >= 28) {
+                          cm.clearPrimaryClip()
+                      } else {
+                          cm.setPrimaryClip(android.content.ClipData.newPlainText("", ""))
+                      }
+                      toast("Papan klip dikosongkan")
+                  } catch (e: Exception) {
+                      toast("Gagal mengosongkan papan klip")
+                  }
+              }
+
+              private fun toggle3p() {
+                  val on = !prefs.getBoolean("block3p", true)
+                  prefs.edit().putBoolean("block3p", on).apply()
+                  for (t in tabs) CookieManager.getInstance().setAcceptThirdPartyCookies(t.web, !on)
+                  toast(if (on) "Cookie pihak ketiga diblokir" else "Cookie pihak ketiga diizinkan")
+              }
+
+              private fun clearAllTraces() {
+                  val now = SystemClock.uptimeMillis()
+                  if (now - clearArmedAt > 5000L) {
+                      clearArmedAt = now
+                      toast("Ini akan keluar dari semua situs. Pilih lagi dalam 5 detik untuk melanjutkan")
+                      return
+                  }
+                  clearArmedAt = 0L
+                  CookieManager.getInstance().removeAllCookies(null)
+                  CookieManager.getInstance().flush()
+                  android.webkit.WebStorage.getInstance().deleteAllData()
+                  for (t in tabs) {
+                      t.web.clearCache(true)
+                      t.web.clearHistory()
+                      t.web.clearFormData()
+                  }
+                  prefs.edit().remove("hist").apply()
+                  toast("Cookie, cache, data situs, dan riwayat dihapus")
+              }
+
               // ---------- Layanan ----------
+
+              override fun onCreate() {
+                  super.onCreate()
+                  Vault.migrate(prefs, "hist")
+                  Vault.migrate(prefs, "favs")
+              }
 
               override fun onBind(intent: Intent?): IBinder? = null
 
@@ -2642,7 +3302,7 @@ jobs:
                       .build()
                   try {
                       val t = fgTypes()
-                      if (Build.VERSION.SDK_INT >= 30 && t != 0) startForeground(1, n, t) else startForeground(1, n)
+                      if (Build.VERSION.SDK_INT >= 30) startForeground(1, n, t) else startForeground(1, n)
                   } catch (e: Exception) {
                       try {
                           if (Build.VERSION.SDK_INT >= 34) {
@@ -2663,6 +3323,10 @@ jobs:
                   val w = WebView(this)
                   w.apply {
                       settings.javaScriptEnabled = true
+                      settings.mixedContentMode = android.webkit.WebSettings.MIXED_CONTENT_NEVER_ALLOW
+                      settings.allowFileAccess = false
+                      settings.allowContentAccess = false
+                      settings.safeBrowsingEnabled = true
                       settings.domStorageEnabled = true
                       settings.mediaPlaybackRequiresUserGesture = false
                       settings.useWideViewPort = true
@@ -2676,7 +3340,7 @@ jobs:
                       settings.blockNetworkImage = prefs.getBoolean("noimg", false)
                       if (prefs.getBoolean("desktop", false)) settings.userAgentString = desktopUa()
                       CookieManager.getInstance().setAcceptCookie(true)
-                      CookieManager.getInstance().setAcceptThirdPartyCookies(this, true)
+                      CookieManager.getInstance().setAcceptThirdPartyCookies(this, !prefs.getBoolean("block3p", true))
                       addJavascriptInterface(bridge, "FWAndroid")
                       setLayerType(View.LAYER_TYPE_HARDWARE, null)
                       setFindListener { active, total, _ ->
@@ -2713,6 +3377,10 @@ jobs:
                           override fun shouldOverrideUrlLoading(view: WebView?, request: WebResourceRequest?): Boolean {
                               val u = request?.url ?: return false
                               val sc = u.scheme ?: return false
+                              if (sc == "http" && request?.isForMainFrame == true) {
+                                  view?.loadUrl(u.buildUpon().scheme("https").build().toString())
+                                  return true
+                              }
                               if (sc == "http" || sc == "https" || sc == "file" || sc == "about" || sc == "data" || sc == "javascript" || sc == "blob") return false
                               try {
                                   val i = if (sc == "intent") Intent.parseUri(u.toString(), Intent.URI_INTENT_SCHEME) else Intent(Intent.ACTION_VIEW, u)
@@ -2755,6 +3423,11 @@ jobs:
                               if (tabOf(view)?.priv != true) addHistory(url)
                           }
 
+                          override fun onReceivedSslError(view: WebView?, handler: android.webkit.SslErrorHandler?, error: android.net.http.SslError?) {
+                              handler?.cancel()
+                              toast("Sertifikat situs tidak aman, pemuatan dibatalkan")
+                          }
+
                           override fun onReceivedError(view: WebView?, request: WebResourceRequest?, error: WebResourceError?) {
                               if (request == null || view == null || !request.isForMainFrame) return
                               if (error?.errorCode == ERROR_UNSUPPORTED_SCHEME) return
@@ -2780,7 +3453,7 @@ jobs:
                           } else {
                               try {
                                   val name = URLUtil.guessFileName(url, contentDisposition, mimeType)
-                                  val req = DownloadManager.Request(Uri.parse(url))
+                                  val req = DownloadManager.Request(Uri.parse(if (url.startsWith("http://")) "https://" + url.removePrefix("http://") else url))
                                   req.setMimeType(mimeType)
                                   CookieManager.getInstance().getCookie(url)?.let { req.addRequestHeader("cookie", it) }
                                   req.addRequestHeader("User-Agent", userAgent)
@@ -3110,10 +3783,15 @@ jobs:
                   root = r
                   applyShape()
                   newTabView()
+                  applyTint()
                   shown = true
               }
 
               override fun onDestroy() {
+                  ui.removeCallbacks(autoRefRun)
+                  ui.removeCallbacks(autoStopRun)
+                  ui.removeCallbacks(autoScrollRun)
+                  ui.removeCallbacks(sleepRun)
                   pendingCb?.onReceiveValue(null)
                   pendingCb = null
                   permDone = null
@@ -3597,6 +4275,1204 @@ jobs:
               }
           }
           EOF_FILE_14
+          mkdir -p app/src/main/res/xml
+          cat > app/src/main/res/xml/network_security_config.xml <<'EOF_FILE_15'
+          <?xml version="1.0" encoding="utf-8"?>
+          <network-security-config>
+              <base-config cleartextTrafficPermitted="false">
+                  <trust-anchors>
+                      <certificates src="system" />
+                  </trust-anchors>
+              </base-config>
+          </network-security-config>
+          EOF_FILE_15
+          mkdir -p app/src/main/java/com/example/floatweb
+          cat > app/src/main/java/com/example/floatweb/Vault.kt <<'EOF_FILE_16'
+          package com.example.floatweb
+
+          import android.content.SharedPreferences
+          import android.security.keystore.KeyGenParameterSpec
+          import android.security.keystore.KeyProperties
+          import android.util.Base64
+          import java.security.KeyStore
+          import javax.crypto.Cipher
+          import javax.crypto.KeyGenerator
+          import javax.crypto.SecretKey
+          import javax.crypto.spec.GCMParameterSpec
+          import java.security.MessageDigest
+
+          // Enkripsi data di perangkat: AES-256-GCM, kunci disimpan di Android Keystore (tidak bisa diekspor).
+          // Dipakai untuk riwayat, favorit, buku catatan, dan daftar putar musik.
+          // Data lama yang belum terenkripsi tetap terbaca, lalu terenkripsi pada penyimpanan berikutnya.
+          object Vault {
+              private const val ALIAS = "webmelayang_vault"
+              private const val PREFIX = "enc1:"
+
+              private fun key(): SecretKey {
+                  val ks = KeyStore.getInstance("AndroidKeyStore")
+                  ks.load(null)
+                  val existing = ks.getKey(ALIAS, null)
+                  if (existing is SecretKey) return existing
+                  val g = KeyGenerator.getInstance(KeyProperties.KEY_ALGORITHM_AES, "AndroidKeyStore")
+                  fun spec(strong: Boolean): KeyGenParameterSpec {
+                      val b = KeyGenParameterSpec.Builder(ALIAS, KeyProperties.PURPOSE_ENCRYPT or KeyProperties.PURPOSE_DECRYPT)
+                          .setBlockModes(KeyProperties.BLOCK_MODE_GCM)
+                          .setEncryptionPaddings(KeyProperties.ENCRYPTION_PADDING_NONE)
+                          .setKeySize(256)
+                      if (strong && android.os.Build.VERSION.SDK_INT >= 28) b.setIsStrongBoxBacked(true)
+                      return b.build()
+                  }
+                  // Coba chip keamanan khusus (StrongBox) dulu; bila perangkat tidak punya, pakai Keystore biasa.
+                  return try {
+                      g.init(spec(true))
+                      g.generateKey()
+                  } catch (e: Exception) {
+                      g.init(spec(false))
+                      g.generateKey()
+                  }
+              }
+
+              fun enc(plain: String): String? {
+                  return try {
+                      val c = Cipher.getInstance("AES/GCM/NoPadding")
+                      c.init(Cipher.ENCRYPT_MODE, key())
+                      val ct = c.doFinal(plain.toByteArray(Charsets.UTF_8))
+                      PREFIX + Base64.encodeToString(c.iv, Base64.NO_WRAP) + ":" + Base64.encodeToString(ct, Base64.NO_WRAP)
+                  } catch (e: Exception) {
+                      null
+                  }
+              }
+
+              fun dec(s: String): String {
+                  if (!s.startsWith(PREFIX)) return s
+                  return try {
+                      val parts = s.substring(PREFIX.length).split(":")
+                      val iv = Base64.decode(parts[0], Base64.NO_WRAP)
+                      val ct = Base64.decode(parts[1], Base64.NO_WRAP)
+                      val c = Cipher.getInstance("AES/GCM/NoPadding")
+                      c.init(Cipher.DECRYPT_MODE, key(), GCMParameterSpec(128, iv))
+                      String(c.doFinal(ct), Charsets.UTF_8)
+                  } catch (e: Exception) {
+                      ""
+                  }
+              }
+
+                  // Nama host tidak disimpan polos di pengaturan: dipakai hash SHA-256 (dipotong).
+                  fun hid(s: String): String {
+                      return try {
+                          val d = MessageDigest.getInstance("SHA-256").digest(s.toByteArray(Charsets.UTF_8))
+                          d.take(8).joinToString("") { "%02x".format(it) }
+                      } catch (e: Exception) {
+                          "x"
+                      }
+                  }
+
+                  fun encFile(f: java.io.File, text: String) {
+                      val e = enc(text) ?: return
+                      f.writeText(e)
+                  }
+
+                  fun decFile(f: java.io.File): String = if (f.exists()) dec(f.readText()) else ""
+              fun get(p: SharedPreferences, k: String): String = dec(p.getString(k, "") ?: "")
+
+              fun put(p: SharedPreferences, k: String, v: String) {
+                  val e = enc(v) ?: return
+                  p.edit().putString(k, e).apply()
+              }
+
+              // Enkripsi ulang nilai lama yang masih berupa teks biasa.
+              fun migrate(p: SharedPreferences, k: String) {
+                  val raw = p.getString(k, "") ?: ""
+                  if (raw.isNotEmpty() && !raw.startsWith(PREFIX)) put(p, k, raw)
+              }
+          }
+          EOF_FILE_16
+          mkdir -p app/src/main/java/com/example/floatweb
+          cat > app/src/main/java/com/example/floatweb/MusicState.kt <<'EOF_FILE_17'
+          package com.example.floatweb
+
+          import android.content.Context
+          import org.json.JSONArray
+          import org.json.JSONObject
+
+          // Status pemutar musik yang dipakai bersama oleh MusicService dan MusicActivity.
+          object MusicState {
+              var uris: List<String> = emptyList()
+              var names: List<String> = emptyList()
+              var index = -1
+              var playing = false
+              var shuffle = false
+              var repeat = 0 // 0 = mati, 1 = semua, 2 = satu lagu
+              var sleepAt = 0L
+
+              fun load(c: Context) {
+                  val p = c.getSharedPreferences("web", Context.MODE_PRIVATE)
+                  try {
+                      val a = JSONArray(Vault.get(p, "playlist").ifBlank { "[]" })
+                      val u = ArrayList<String>()
+                      val n = ArrayList<String>()
+                      for (i in 0 until a.length()) {
+                          val o = a.getJSONObject(i)
+                          u.add(o.getString("u"))
+                          n.add(o.optString("n", "lagu"))
+                      }
+                      uris = u
+                      names = n
+                  } catch (e: Exception) {
+                  }
+              }
+
+              fun save(c: Context) {
+                  val p = c.getSharedPreferences("web", Context.MODE_PRIVATE)
+                  val a = JSONArray()
+                  for (i in uris.indices) {
+                      val o = JSONObject()
+                      o.put("u", uris[i])
+                      o.put("n", names[i])
+                      a.put(o)
+                  }
+                  Vault.put(p, "playlist", a.toString())
+              }
+
+              fun add(c: Context, uri: String, name: String) {
+                  if (uris.contains(uri)) return
+                  uris = uris + uri
+                  names = names + name
+                  save(c)
+              }
+
+              fun removeAt(c: Context, i: Int) {
+                  if (i !in uris.indices) return
+                  val u = uris.toMutableList()
+                  val n = names.toMutableList()
+                  u.removeAt(i)
+                  n.removeAt(i)
+                  uris = u
+                  names = n
+                  if (i < index) index -= 1
+                  if (i == index) index = -1
+                  save(c)
+              }
+
+              fun clear(c: Context) {
+                  uris = emptyList()
+                  names = emptyList()
+                  index = -1
+                  save(c)
+              }
+          }
+          EOF_FILE_17
+          mkdir -p app/src/main/java/com/example/floatweb
+          cat > app/src/main/java/com/example/floatweb/MusicService.kt <<'EOF_FILE_18'
+          package com.example.floatweb
+
+          import android.app.Notification
+          import android.app.NotificationChannel
+          import android.app.NotificationManager
+          import android.app.PendingIntent
+          import android.app.Service
+          import android.content.BroadcastReceiver
+          import android.content.Context
+          import android.content.Intent
+          import android.content.IntentFilter
+          import android.content.pm.ServiceInfo
+          import android.media.AudioAttributes
+          import android.media.AudioFocusRequest
+          import android.media.AudioManager
+          import android.media.MediaPlayer
+          import android.net.Uri
+          import android.os.Build
+          import android.os.Handler
+          import android.os.IBinder
+          import android.os.Looper
+          import android.widget.Toast
+
+          // Pemutar musik latar belakang (layanan foreground bertipe mediaPlayback).
+          class MusicService : Service() {
+
+              companion object {
+                  const val A_PLAY = "m_play"
+                  const val A_TOGGLE = "m_toggle"
+                  const val A_NEXT = "m_next"
+                  const val A_PREV = "m_prev"
+                  const val A_STOP = "m_stop"
+                  const val A_SEEK = "m_seek"
+                  const val A_SLEEP = "m_sleep"
+
+                  var inst: MusicService? = null
+
+                  fun pos(): Int = try {
+                      inst?.mp?.currentPosition ?: 0
+                  } catch (e: Exception) {
+                      0
+                  }
+
+                  fun dur(): Int = try {
+                      inst?.mp?.duration ?: 0
+                  } catch (e: Exception) {
+                      0
+                  }
+              }
+
+              private var mp: MediaPlayer? = null
+              private val ui = Handler(Looper.getMainLooper())
+              private var focusReq: AudioFocusRequest? = null
+              private var resumeOnFocus = false
+              private var errCount = 0
+              private var started = false
+
+              private val noisy = object : BroadcastReceiver() {
+                  override fun onReceive(c: Context?, i: Intent?) {
+                      pause()
+                  }
+              }
+
+              private val sleepRun = Runnable {
+                  if (MusicState.sleepAt > 0L) {
+                      MusicState.sleepAt = 0L
+                      stopPlayback()
+                  }
+              }
+
+              private val focusL = AudioManager.OnAudioFocusChangeListener { c ->
+                  when (c) {
+                      AudioManager.AUDIOFOCUS_LOSS -> {
+                          resumeOnFocus = false
+                          pause()
+                      }
+                      AudioManager.AUDIOFOCUS_LOSS_TRANSIENT -> {
+                          if (MusicState.playing) {
+                              resumeOnFocus = true
+                              pause()
+                          }
+                      }
+                      AudioManager.AUDIOFOCUS_GAIN -> {
+                          if (resumeOnFocus) {
+                              resumeOnFocus = false
+                              resume()
+                          }
+                      }
+                      else -> {
+                      }
+                  }
+              }
+
+              override fun onBind(intent: Intent?): IBinder? = null
+
+              override fun onCreate() {
+                  super.onCreate()
+                  inst = this
+                  if (MusicState.uris.isEmpty()) MusicState.load(this)
+                  try {
+                      registerReceiver(noisy, IntentFilter(AudioManager.ACTION_AUDIO_BECOMING_NOISY))
+                  } catch (e: Exception) {
+                  }
+              }
+
+              override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+                  startFg()
+                  val a = intent?.action
+                  if (a == A_PLAY) {
+                      playIndex(intent?.getIntExtra("i", 0) ?: 0)
+                  } else if (a == A_TOGGLE) {
+                      toggle()
+                  } else if (a == A_NEXT) {
+                      next(false)
+                  } else if (a == A_PREV) {
+                      playIndex(MusicState.index - 1)
+                  } else if (a == A_STOP) {
+                      stopPlayback()
+                  } else if (a == A_SEEK) {
+                      try {
+                          mp?.seekTo(intent?.getIntExtra("ms", 0) ?: 0)
+                      } catch (e: Exception) {
+                      }
+                  } else if (a == A_SLEEP) {
+                      val min = intent?.getIntExtra("min", 0) ?: 0
+                      ui.removeCallbacks(sleepRun)
+                      if (min > 0) {
+                          MusicState.sleepAt = System.currentTimeMillis() + min * 60000L
+                          ui.postDelayed(sleepRun, min * 60000L)
+                      } else {
+                          MusicState.sleepAt = 0L
+                      }
+                  }
+                  return START_NOT_STICKY
+              }
+
+              private fun startFg() {
+                  val nm = getSystemService(NOTIFICATION_SERVICE) as NotificationManager
+                  nm.createNotificationChannel(NotificationChannel("music", "Pemutar musik", NotificationManager.IMPORTANCE_LOW))
+                  val n = buildNotif()
+                  try {
+                      if (Build.VERSION.SDK_INT >= 29) {
+                          startForeground(2, n, ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PLAYBACK)
+                      } else {
+                          startForeground(2, n)
+                      }
+                      started = true
+                  } catch (e: Exception) {
+                  }
+              }
+
+              private fun buildNotif(): Notification {
+                  val title = if (MusicState.index in MusicState.names.indices) MusicState.names[MusicState.index] else "Pemutar musik"
+                  val open = PendingIntent.getActivity(
+                      this, 99, Intent(this, MusicActivity::class.java), PendingIntent.FLAG_IMMUTABLE
+                  )
+                  val prev = act(A_PREV, 1)
+                  val tog = act(A_TOGGLE, 2)
+                  val nxt = act(A_NEXT, 3)
+                  val stp = act(A_STOP, 4)
+                  return Notification.Builder(this, "music")
+                      .setSmallIcon(android.R.drawable.ic_media_play)
+                      .setContentTitle(title)
+                      .setContentText(if (MusicState.playing) "Memutar" else "Dijeda")
+                      .setContentIntent(open)
+                      .addAction(android.R.drawable.ic_media_previous, "Sebelumnya", prev)
+                      .addAction(
+                          if (MusicState.playing) android.R.drawable.ic_media_pause else android.R.drawable.ic_media_play,
+                          if (MusicState.playing) "Jeda" else "Putar",
+                          tog
+                      )
+                      .addAction(android.R.drawable.ic_media_next, "Berikutnya", nxt)
+                      .addAction(android.R.drawable.ic_menu_close_clear_cancel, "Berhenti", stp)
+                      .build()
+              }
+
+              private fun act(a: String, code: Int): PendingIntent {
+                  return PendingIntent.getService(
+                      this, 100 + code,
+                      Intent(this, MusicService::class.java).setAction(a),
+                      PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT
+                  )
+              }
+
+              private fun refreshNotif() {
+                  if (!started) return
+                  val nm = getSystemService(NOTIFICATION_SERVICE) as NotificationManager
+                  nm.notify(2, buildNotif())
+              }
+
+              private fun focus(): Boolean {
+                  val am = getSystemService(AUDIO_SERVICE) as AudioManager
+                  val r = AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN)
+                      .setAudioAttributes(
+                          AudioAttributes.Builder()
+                              .setUsage(AudioAttributes.USAGE_MEDIA)
+                              .setContentType(AudioAttributes.CONTENT_TYPE_MUSIC)
+                              .build()
+                      )
+                      .setOnAudioFocusChangeListener(focusL)
+                      .build()
+                  focusReq = r
+                  return am.requestAudioFocus(r) == AudioManager.AUDIOFOCUS_REQUEST_GRANTED
+              }
+
+              private fun release() {
+                  try {
+                      mp?.release()
+                  } catch (e: Exception) {
+                  }
+                  mp = null
+              }
+
+              private fun playIndex(i: Int) {
+                  val n = MusicState.uris.size
+                  if (n == 0) {
+                      Toast.makeText(this, "Daftar putar kosong. Tambahkan lagu dulu.", Toast.LENGTH_LONG).show()
+                      stopPlayback()
+                      return
+                  }
+                  val idx = ((i % n) + n) % n
+                  MusicState.index = idx
+                  release()
+                  try {
+                      val p = MediaPlayer()
+                      p.setAudioAttributes(
+                          AudioAttributes.Builder()
+                              .setUsage(AudioAttributes.USAGE_MEDIA)
+                              .setContentType(AudioAttributes.CONTENT_TYPE_MUSIC)
+                              .build()
+                      )
+                      p.setDataSource(this, Uri.parse(MusicState.uris[idx]))
+                      p.setOnCompletionListener { onDone() }
+                      p.setOnErrorListener { _, _, _ ->
+                          errCount += 1
+                          if (errCount > MusicState.uris.size) {
+                              errCount = 0
+                              Toast.makeText(this, "Lagu tidak bisa diputar", Toast.LENGTH_SHORT).show()
+                              stopPlayback()
+                          } else {
+                              next(true)
+                          }
+                          true
+                      }
+                      p.setOnPreparedListener { m ->
+                          errCount = 0
+                          if (focus()) {
+                              m.start()
+                              MusicState.playing = true
+                          } else {
+                              MusicState.playing = false
+                          }
+                          refreshNotif()
+                      }
+                      mp = p
+                      p.prepareAsync()
+                  } catch (e: Exception) {
+                      MusicState.playing = false
+                      Toast.makeText(this, "Gagal memutar lagu", Toast.LENGTH_SHORT).show()
+                      refreshNotif()
+                  }
+              }
+
+              private fun onDone() {
+                  if (MusicState.repeat == 2) playIndex(MusicState.index) else next(true)
+              }
+
+              private fun next(auto: Boolean) {
+                  val n = MusicState.uris.size
+                  if (n == 0) return
+                  var ni = MusicState.index + 1
+                  if (MusicState.shuffle && n > 1) {
+                      ni = MusicState.index
+                      while (ni == MusicState.index) ni = (0 until n).random()
+                  } else if (auto && ni >= n && MusicState.repeat == 0) {
+                      stopPlayback()
+                      return
+                  }
+                  playIndex(ni)
+              }
+
+              private fun toggle() {
+                  if (mp == null) {
+                      playIndex(if (MusicState.index < 0) 0 else MusicState.index)
+                  } else if (MusicState.playing) {
+                      resumeOnFocus = false
+                      pause()
+                  } else {
+                      resume()
+                  }
+              }
+
+              private fun pause() {
+                  try {
+                      mp?.pause()
+                  } catch (e: Exception) {
+                  }
+                  MusicState.playing = false
+                  refreshNotif()
+              }
+
+              private fun resume() {
+                  if (mp == null) return
+                  try {
+                      if (focus()) {
+                          mp?.start()
+                          MusicState.playing = true
+                      }
+                  } catch (e: Exception) {
+                  }
+                  refreshNotif()
+              }
+
+              private fun stopPlayback() {
+                  release()
+                  MusicState.playing = false
+                  MusicState.sleepAt = 0L
+                  ui.removeCallbacks(sleepRun)
+                  try {
+                      val am = getSystemService(AUDIO_SERVICE) as AudioManager
+                      focusReq?.let { am.abandonAudioFocusRequest(it) }
+                  } catch (e: Exception) {
+                  }
+                  stopForeground(Service.STOP_FOREGROUND_REMOVE)
+                  stopSelf()
+              }
+
+              override fun onDestroy() {
+                  ui.removeCallbacks(sleepRun)
+                  release()
+                  MusicState.playing = false
+                  try {
+                      unregisterReceiver(noisy)
+                  } catch (e: Exception) {
+                  }
+                  inst = null
+                  super.onDestroy()
+              }
+          }
+          EOF_FILE_18
+          mkdir -p app/src/main/java/com/example/floatweb
+          cat > app/src/main/java/com/example/floatweb/MusicActivity.kt <<'EOF_FILE_19'
+          package com.example.floatweb
+
+          import android.app.Activity
+          import android.content.Context
+          import android.content.Intent
+          import android.graphics.Color
+          import android.graphics.Typeface
+          import android.graphics.drawable.GradientDrawable
+          import android.media.AudioManager
+          import android.net.Uri
+          import android.os.Bundle
+          import android.os.Handler
+          import android.os.Looper
+          import android.provider.OpenableColumns
+          import android.view.Gravity
+          import android.widget.Button
+          import android.widget.LinearLayout
+          import android.widget.ScrollView
+          import android.widget.SeekBar
+          import android.widget.TextView
+          import android.widget.Toast
+
+          // Layar pemutar musik: daftar putar, kontrol, acak/ulang, timer tidur, dan volume.
+          class MusicActivity : Activity() {
+
+              private val ink = Color.parseColor("#3E2723")
+              private val paper = Color.parseColor("#F3E7CB")
+              private val tan = Color.parseColor("#E2CFA2")
+              private val ui = Handler(Looper.getMainLooper())
+
+              private lateinit var nowTv: TextView
+              private lateinit var timeTv: TextView
+              private lateinit var seek: SeekBar
+              private lateinit var playBtn: Button
+              private lateinit var shuffleBtn: Button
+              private lateinit var repeatBtn: Button
+              private lateinit var sleepBtn: Button
+              private lateinit var listBox: LinearLayout
+              private lateinit var volSeek: SeekBar
+              private lateinit var am: AudioManager
+              private var dragging = false
+              private var shownCount = -1
+              private var shownIndex = -2
+
+              private fun dp(v: Int) = (v * resources.displayMetrics.density).toInt()
+
+              private fun box(fill: Int, w: Int, r: Int) = GradientDrawable().apply {
+                  setColor(fill)
+                  setStroke(dp(w), ink)
+                  cornerRadius = dp(r).toFloat()
+              }
+
+              private fun btn(t: String, f: () -> Unit): Button {
+                  val b = Button(this)
+                  b.text = t
+                  b.typeface = Typeface.create(Typeface.SERIF, Typeface.BOLD)
+                  b.setTextColor(ink)
+                  b.stateListAnimator = null
+                  b.background = box(tan, 2, 3)
+                  b.setPadding(dp(8), dp(6), dp(8), dp(6))
+                  b.setOnClickListener { f() }
+                  return b
+              }
+
+              private fun label(t: String, size: Float): TextView {
+                  val v = TextView(this)
+                  v.text = t
+                  v.textSize = size
+                  v.typeface = Typeface.create(Typeface.SERIF, Typeface.NORMAL)
+                  v.setTextColor(ink)
+                  return v
+              }
+
+              private fun row(vararg views: android.view.View): LinearLayout {
+                  val r = LinearLayout(this)
+                  r.orientation = LinearLayout.HORIZONTAL
+                  r.gravity = Gravity.CENTER_VERTICAL
+                  for (v in views) {
+                      r.addView(v, LinearLayout.LayoutParams(0, -2, 1f).apply { setMargins(dp(2), dp(2), dp(2), dp(2)) })
+                  }
+                  return r
+              }
+
+              private fun cmd(a: String, extra: (Intent) -> Unit = {}) {
+                  val i = Intent(this, MusicService::class.java).setAction(a)
+                  extra(i)
+                  try {
+                      startForegroundService(i)
+                  } catch (e: Exception) {
+                      Toast.makeText(this, "Gagal menjalankan pemutar", Toast.LENGTH_SHORT).show()
+                  }
+              }
+
+              private fun fmt(ms: Int): String {
+                  val s = ms / 1000
+                  return (s / 60).toString() + ":" + (s % 60).toString().padStart(2, '0')
+              }
+
+              override fun onCreate(savedInstanceState: Bundle?) {
+                  super.onCreate(savedInstanceState)
+                  volumeControlStream = AudioManager.STREAM_MUSIC
+                  am = getSystemService(Context.AUDIO_SERVICE) as AudioManager
+                  if (MusicState.uris.isEmpty()) MusicState.load(this)
+
+                  val root = LinearLayout(this)
+                  root.orientation = LinearLayout.VERTICAL
+                  root.setBackgroundColor(paper)
+                  root.setPadding(dp(14), dp(14), dp(14), dp(10))
+                  root.filterTouchesWhenObscured = true
+
+                  root.addView(label("Pemutar Musik", 24f).apply { typeface = Typeface.create(Typeface.SERIF, Typeface.BOLD) })
+
+                  nowTv = label("Belum ada lagu", 16f)
+                  nowTv.setPadding(0, dp(10), 0, dp(4))
+                  root.addView(nowTv)
+
+                  seek = SeekBar(this)
+                  seek.setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
+                      override fun onProgressChanged(s: SeekBar?, p: Int, fromUser: Boolean) {
+                          if (fromUser) timeTv.text = fmt(p) + " / " + fmt(MusicService.dur())
+                      }
+
+                      override fun onStartTrackingTouch(s: SeekBar?) {
+                          dragging = true
+                      }
+
+                      override fun onStopTrackingTouch(s: SeekBar?) {
+                          dragging = false
+                          val p = s?.progress ?: 0
+                          cmd(MusicService.A_SEEK) { it.putExtra("ms", p) }
+                      }
+                  })
+                  root.addView(seek)
+                  timeTv = label("0:00 / 0:00", 13f)
+                  timeTv.gravity = Gravity.END
+                  root.addView(timeTv)
+
+                  playBtn = btn("Putar") { cmd(MusicService.A_TOGGLE) }
+                  root.addView(
+                      row(
+                          btn("\u23EE") { cmd(MusicService.A_PREV) },
+                          playBtn,
+                          btn("\u23ED") { cmd(MusicService.A_NEXT) },
+                          btn("\u23F9") { cmd(MusicService.A_STOP) }
+                      )
+                  )
+
+                  shuffleBtn = btn("Acak: mati") {
+                      MusicState.shuffle = !MusicState.shuffle
+                      tick()
+                  }
+                  repeatBtn = btn("Ulang: mati") {
+                      MusicState.repeat = (MusicState.repeat + 1) % 3
+                      tick()
+                  }
+                  sleepBtn = btn("Tidur: mati") {
+                      val steps = intArrayOf(0, 15, 30, 60, 90)
+                      var cur = 0
+                      if (MusicState.sleepAt > 0L) {
+                          val left = ((MusicState.sleepAt - System.currentTimeMillis()) / 60000L).toInt() + 1
+                          cur = steps.indexOfFirst { it >= left }.let { if (it < 0) steps.size - 1 else it }
+                      }
+                      val nx = steps[(cur + 1) % steps.size]
+                      cmd(MusicService.A_SLEEP) { it.putExtra("min", nx) }
+                      if (nx == 0) MusicState.sleepAt = 0L else MusicState.sleepAt = System.currentTimeMillis() + nx * 60000L
+                      tick()
+                  }
+                  root.addView(row(shuffleBtn, repeatBtn, sleepBtn))
+
+                  // Volume naik/turun
+                  root.addView(label("Volume", 14f).apply { setPadding(0, dp(8), 0, 0) })
+                  volSeek = SeekBar(this)
+                  volSeek.max = am.getStreamMaxVolume(AudioManager.STREAM_MUSIC)
+                  volSeek.progress = am.getStreamVolume(AudioManager.STREAM_MUSIC)
+                  volSeek.setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
+                      override fun onProgressChanged(s: SeekBar?, p: Int, fromUser: Boolean) {
+                          if (fromUser) am.setStreamVolume(AudioManager.STREAM_MUSIC, p, 0)
+                      }
+
+                      override fun onStartTrackingTouch(s: SeekBar?) {}
+
+                      override fun onStopTrackingTouch(s: SeekBar?) {}
+                  })
+                  val volDown = btn("\u2212") {
+                      am.adjustStreamVolume(AudioManager.STREAM_MUSIC, AudioManager.ADJUST_LOWER, 0)
+                      volSeek.progress = am.getStreamVolume(AudioManager.STREAM_MUSIC)
+                  }
+                  val volUp = btn("+") {
+                      am.adjustStreamVolume(AudioManager.STREAM_MUSIC, AudioManager.ADJUST_RAISE, 0)
+                      volSeek.progress = am.getStreamVolume(AudioManager.STREAM_MUSIC)
+                  }
+                  val vr = LinearLayout(this)
+                  vr.orientation = LinearLayout.HORIZONTAL
+                  vr.gravity = Gravity.CENTER_VERTICAL
+                  vr.addView(volDown, LinearLayout.LayoutParams(dp(52), -2))
+                  vr.addView(volSeek, LinearLayout.LayoutParams(0, -2, 1f))
+                  vr.addView(volUp, LinearLayout.LayoutParams(dp(52), -2))
+                  root.addView(vr)
+
+                  root.addView(
+                      row(
+                          btn("Tambah lagu") { pick() },
+                          btn("Kosongkan daftar") {
+                              cmd(MusicService.A_STOP)
+                              MusicState.clear(this)
+                              shownCount = -1
+                              tick()
+                          }
+                      )
+                  )
+
+                  root.addView(label("Daftar putar (ketuk untuk memutar, tahan untuk menghapus)", 12f).apply { setPadding(0, dp(6), 0, dp(2)) })
+                  val sv = ScrollView(this)
+                  listBox = LinearLayout(this)
+                  listBox.orientation = LinearLayout.VERTICAL
+                  sv.addView(listBox)
+                  root.addView(sv, LinearLayout.LayoutParams(-1, 0, 1f))
+
+                  setContentView(root)
+              }
+
+              private fun pick() {
+                  val i = Intent(Intent.ACTION_OPEN_DOCUMENT)
+                      .addCategory(Intent.CATEGORY_OPENABLE)
+                      .setType("audio/*")
+                      .putExtra(Intent.EXTRA_ALLOW_MULTIPLE, true)
+                      .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_PERSISTABLE_URI_PERMISSION)
+                  try {
+                      startActivityForResult(i, 21)
+                  } catch (e: Exception) {
+                      Toast.makeText(this, "Tidak ada pemilih berkas", Toast.LENGTH_SHORT).show()
+                  }
+              }
+
+              private fun nameOf(u: Uri): String {
+                  try {
+                      contentResolver.query(u, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use { c ->
+                          if (c.moveToFirst()) return c.getString(0) ?: "lagu"
+                      }
+                  } catch (e: Exception) {
+                  }
+                  return u.lastPathSegment ?: "lagu"
+              }
+
+              private fun addUri(u: Uri) {
+                  try {
+                      contentResolver.takePersistableUriPermission(u, Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                  } catch (e: Exception) {
+                  }
+                  MusicState.add(this, u.toString(), nameOf(u))
+              }
+
+              override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
+                  super.onActivityResult(requestCode, resultCode, data)
+                  if (requestCode != 21 || resultCode != RESULT_OK || data == null) return
+                  val cd = data.clipData
+                  if (cd != null) {
+                      for (i in 0 until cd.itemCount) addUri(cd.getItemAt(i).uri)
+                  } else {
+                      data.data?.let { addUri(it) }
+                  }
+                  shownCount = -1
+                  tick()
+              }
+
+              private fun rebuildList() {
+                  listBox.removeAllViews()
+                  if (MusicState.uris.isEmpty()) {
+                      listBox.addView(label("Daftar kosong. Ketuk \"Tambah lagu\".", 14f).apply { setPadding(dp(6), dp(10), dp(6), dp(10)) })
+                  }
+                  for (i in MusicState.uris.indices) {
+                      val t = label((if (i == MusicState.index) "\u25B6  " else "") + MusicState.names[i], 15f)
+                      t.setPadding(dp(8), dp(10), dp(8), dp(10))
+                      if (i == MusicState.index) t.background = box(tan, 1, 3)
+                      t.setOnClickListener { cmd(MusicService.A_PLAY) { it.putExtra("i", i) } }
+                      t.setOnLongClickListener {
+                          if (i == MusicState.index) cmd(MusicService.A_STOP)
+                          MusicState.removeAt(this, i)
+                          shownCount = -1
+                          tick()
+                          true
+                      }
+                      listBox.addView(t)
+                  }
+                  shownCount = MusicState.uris.size
+                  shownIndex = MusicState.index
+              }
+
+              private val ticker = object : Runnable {
+                  override fun run() {
+                      tick()
+                      ui.postDelayed(this, 500)
+                  }
+              }
+
+              private fun tick() {
+                  if (shownCount != MusicState.uris.size || shownIndex != MusicState.index) rebuildList()
+                  nowTv.text = if (MusicState.index in MusicState.names.indices) MusicState.names[MusicState.index] else "Belum ada lagu dipilih"
+                  playBtn.text = if (MusicState.playing) "Jeda" else "Putar"
+                  shuffleBtn.text = if (MusicState.shuffle) "Acak: nyala" else "Acak: mati"
+                  repeatBtn.text = when (MusicState.repeat) {
+                      1 -> "Ulang: semua"
+                      2 -> "Ulang: satu"
+                      else -> "Ulang: mati"
+                  }
+                  if (MusicState.sleepAt > 0L) {
+                      val left = ((MusicState.sleepAt - System.currentTimeMillis()) / 60000L).toInt() + 1
+                      sleepBtn.text = "Tidur: " + left + " mnt"
+                  } else {
+                      sleepBtn.text = "Tidur: mati"
+                  }
+                  val d = MusicService.dur()
+                  if (!dragging) {
+                      seek.max = if (d > 0) d else 1
+                      seek.progress = MusicService.pos()
+                      timeTv.text = fmt(MusicService.pos()) + " / " + fmt(d)
+                  }
+                  volSeek.progress = am.getStreamVolume(AudioManager.STREAM_MUSIC)
+              }
+
+              override fun onResume() {
+                  super.onResume()
+                  ui.post(ticker)
+              }
+
+              override fun onPause() {
+                  ui.removeCallbacks(ticker)
+                  super.onPause()
+              }
+          }
+          EOF_FILE_19
+          mkdir -p app/src/main/java/com/example/floatweb
+          cat > app/src/main/java/com/example/floatweb/NotesActivity.kt <<'EOF_FILE_20'
+          package com.example.floatweb
+
+          import android.app.Activity
+          import android.app.KeyguardManager
+          import android.content.ClipData
+          import android.content.ClipboardManager
+          import android.content.Context
+          import android.content.Intent
+          import android.content.SharedPreferences
+          import android.graphics.Color
+          import android.graphics.Typeface
+          import android.graphics.drawable.GradientDrawable
+          import android.os.Bundle
+          import android.text.InputType
+          import android.util.Patterns
+          import android.view.Gravity
+          import android.view.View
+          import android.view.WindowManager
+          import android.widget.Button
+          import android.widget.EditText
+          import android.widget.LinearLayout
+          import android.widget.ScrollView
+          import android.widget.TextView
+          import android.widget.Toast
+          import org.json.JSONArray
+          import org.json.JSONObject
+
+          // Buku catatan terenkripsi (AES-256-GCM lewat Android Keystore).
+          // Opsional dikunci dengan PIN / pola / sidik jari layar kunci perangkat, dan dilindungi dari tangkapan layar.
+          class NotesActivity : Activity() {
+
+              private val ink = Color.parseColor("#3E2723")
+              private val paper = Color.parseColor("#F3E7CB")
+              private val tan = Color.parseColor("#E2CFA2")
+              private lateinit var prefs: SharedPreferences
+              private lateinit var holder: LinearLayout
+              private var notes = JSONArray()
+              private var unlocked = false
+              private var editing = -1
+              private var persistNow: (() -> Unit)? = null
+
+              private fun dp(v: Int) = (v * resources.displayMetrics.density).toInt()
+
+              private fun box(fill: Int, w: Int, r: Int) = GradientDrawable().apply {
+                  setColor(fill)
+                  setStroke(dp(w), ink)
+                  cornerRadius = dp(r).toFloat()
+              }
+
+              private fun btn(t: String, f: () -> Unit): Button {
+                  val b = Button(this)
+                  b.text = t
+                  b.typeface = Typeface.create(Typeface.SERIF, Typeface.BOLD)
+                  b.setTextColor(ink)
+                  b.stateListAnimator = null
+                  b.background = box(tan, 2, 3)
+                  b.setPadding(dp(8), dp(6), dp(8), dp(6))
+                  b.setOnClickListener { f() }
+                  return b
+              }
+
+              private fun label(t: String, size: Float, bold: Boolean): TextView {
+                  val v = TextView(this)
+                  v.text = t
+                  v.textSize = size
+                  v.typeface = Typeface.create(Typeface.SERIF, if (bold) Typeface.BOLD else Typeface.NORMAL)
+                  v.setTextColor(ink)
+                  return v
+              }
+
+              private fun row(vararg views: View): LinearLayout {
+                  val r = LinearLayout(this)
+                  r.orientation = LinearLayout.HORIZONTAL
+                  for (v in views) {
+                      r.addView(v, LinearLayout.LayoutParams(0, -2, 1f).apply { setMargins(dp(2), dp(2), dp(2), dp(2)) })
+                  }
+                  return r
+              }
+
+              private fun toast(t: String) = Toast.makeText(this, t, Toast.LENGTH_SHORT).show()
+
+              private fun lockOn(): Boolean = prefs.getBoolean("locknotes", true)
+
+              override fun onCreate(savedInstanceState: Bundle?) {
+                  super.onCreate(savedInstanceState)
+                  window.setFlags(WindowManager.LayoutParams.FLAG_SECURE, WindowManager.LayoutParams.FLAG_SECURE)
+                  prefs = getSharedPreferences("web", Context.MODE_PRIVATE)
+                  val root = LinearLayout(this)
+                  root.orientation = LinearLayout.VERTICAL
+                  root.setBackgroundColor(paper)
+                  root.setPadding(dp(14), dp(14), dp(14), dp(10))
+                  root.filterTouchesWhenObscured = true
+                  holder = LinearLayout(this)
+                  holder.orientation = LinearLayout.VERTICAL
+                  root.addView(holder, LinearLayout.LayoutParams(-1, -1))
+                  setContentView(root)
+
+                  val km = getSystemService(Context.KEYGUARD_SERVICE) as KeyguardManager
+                  if (lockOn() && km.isDeviceSecure) {
+                      val i = km.createConfirmDeviceCredentialIntent("Buku Catatan", "Verifikasi untuk membuka catatan")
+                      if (i != null) {
+                          startActivityForResult(i, 77)
+                          return
+                      }
+                  }
+                  unlocked = true
+                  load()
+                  showList()
+              }
+
+              override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
+                  super.onActivityResult(requestCode, resultCode, data)
+                  if (requestCode == 77) {
+                      if (resultCode == RESULT_OK) {
+                          unlocked = true
+                          load()
+                          showList()
+                      } else {
+                          finish()
+                      }
+                  }
+              }
+
+              override fun onStop() {
+                  persistNow?.invoke()
+                  if (unlocked && lockOn()) finish()
+                  super.onStop()
+              }
+
+              @Suppress("OVERRIDE_DEPRECATION")
+              override fun onBackPressed() {
+                  if (editing >= 0) {
+                      persistNow?.invoke()
+                      showList()
+                  } else {
+                      super.onBackPressed()
+                  }
+              }
+
+              private fun load() {
+                  notes = try {
+                      JSONArray(Vault.get(prefs, "notes").ifBlank { "[]" })
+                  } catch (e: Exception) {
+                      JSONArray()
+                  }
+              }
+
+              private fun save() {
+                  Vault.put(prefs, "notes", notes.toString())
+              }
+
+              private fun clip(): String {
+                  val cm = getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+                  return try {
+                      cm.primaryClip?.getItemAt(0)?.coerceToText(this)?.toString() ?: ""
+                  } catch (e: Exception) {
+                      ""
+                  }
+              }
+
+              private fun addNote(title: String, body: String) {
+                  val o = JSONObject()
+                  o.put("t", title)
+                  o.put("b", body)
+                  o.put("ts", System.currentTimeMillis())
+                  val n = JSONArray()
+                  n.put(o)
+                  for (i in 0 until notes.length()) n.put(notes.getJSONObject(i))
+                  notes = n
+                  save()
+              }
+
+              private fun titleOf(o: JSONObject): String {
+                  val t = o.optString("t", "").trim()
+                  if (t.isNotEmpty()) return t
+                  val b = o.optString("b", "").trim().lines().firstOrNull() ?: ""
+                  return if (b.isNotEmpty()) b.take(40) else "Tanpa judul"
+              }
+
+              private fun showList() {
+                  editing = -1
+                  persistNow = null
+                  holder.removeAllViews()
+                  holder.addView(label("Buku Catatan", 24f, true))
+                  holder.addView(label("Terenkripsi di perangkat", 12f, false))
+                  holder.addView(
+                      row(
+                          btn("+ Catatan baru") {
+                              addNote("", "")
+                              showEditor(0)
+                          },
+                          btn("Tempel jadi catatan") {
+                              val t = clip()
+                              if (t.isBlank()) {
+                                  toast("Papan klip kosong")
+                              } else {
+                                  addNote("", t)
+                                  showEditor(0)
+                              }
+                          }
+                      )
+                  )
+                  holder.addView(
+                      row(
+                          btn(if (lockOn()) "Kunci layar: nyala" else "Kunci layar: mati") {
+                              val km = getSystemService(Context.KEYGUARD_SERVICE) as KeyguardManager
+                              if (!lockOn() && !km.isDeviceSecure) {
+                                  toast("Atur PIN, pola, atau sidik jari di pengaturan perangkat dulu")
+                              } else {
+                                  prefs.edit().putBoolean("locknotes", !lockOn()).apply()
+                                  showList()
+                              }
+                          }
+                      )
+                  )
+                  val sv = ScrollView(this)
+                  val lb = LinearLayout(this)
+                  lb.orientation = LinearLayout.VERTICAL
+                  sv.addView(lb)
+                  holder.addView(sv, LinearLayout.LayoutParams(-1, 0, 1f).apply { topMargin = dp(8) })
+                  if (notes.length() == 0) {
+                      lb.addView(label("Belum ada catatan.", 15f, false).apply { setPadding(dp(6), dp(10), dp(6), dp(10)) })
+                  }
+                  for (i in 0 until notes.length()) {
+                      val o = notes.getJSONObject(i)
+                      val t = label(titleOf(o), 16f, true)
+                      val p = label(o.optString("b", "").replace("\n", " ").take(80), 13f, false)
+                      val c = LinearLayout(this)
+                      c.orientation = LinearLayout.VERTICAL
+                      c.background = box(Color.parseColor("#FBF3DF"), 1, 3)
+                      c.setPadding(dp(10), dp(8), dp(10), dp(8))
+                      c.addView(t)
+                      c.addView(p)
+                      c.setOnClickListener { showEditor(i) }
+                      lb.addView(c, LinearLayout.LayoutParams(-1, -2).apply { setMargins(0, dp(3), 0, dp(3)) })
+                  }
+              }
+
+              private fun openLink(text: String) {
+                  val m = Patterns.WEB_URL.matcher(text)
+                  if (!m.find()) {
+                      toast("Tidak ada tautan di catatan ini")
+                      return
+                  }
+                  var u = m.group() ?: return
+                  if (!u.startsWith("http://") && !u.startsWith("https://")) u = "https://" + u
+                  try {
+                      startForegroundService(Intent(this, FloatService::class.java).putExtra("url", u))
+                      finish()
+                  } catch (e: Exception) {
+                      toast("Gagal membuka tautan")
+                  }
+              }
+
+              private fun showEditor(idx: Int) {
+                  editing = idx
+                  val o = notes.getJSONObject(idx)
+                  holder.removeAllViews()
+
+                  val titleEt = EditText(this)
+                  titleEt.hint = "Judul"
+                  titleEt.setText(o.optString("t", ""))
+                  titleEt.setTextColor(ink)
+                  titleEt.setHintTextColor(Color.parseColor("#8D6E63"))
+                  titleEt.typeface = Typeface.create(Typeface.SERIF, Typeface.BOLD)
+                  titleEt.background = box(Color.parseColor("#FBF3DF"), 2, 2)
+                  titleEt.setPadding(dp(10), dp(8), dp(10), dp(8))
+                  titleEt.inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_CAP_SENTENCES
+
+                  val bodyEt = EditText(this)
+                  bodyEt.hint = "Isi catatan"
+                  bodyEt.setText(o.optString("b", ""))
+                  bodyEt.setTextColor(ink)
+                  bodyEt.setHintTextColor(Color.parseColor("#8D6E63"))
+                  bodyEt.typeface = Typeface.create(Typeface.SERIF, Typeface.NORMAL)
+                  bodyEt.background = box(Color.parseColor("#FBF3DF"), 2, 2)
+                  bodyEt.setPadding(dp(10), dp(8), dp(10), dp(8))
+                  bodyEt.gravity = Gravity.TOP or Gravity.START
+                  bodyEt.inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_MULTI_LINE or InputType.TYPE_TEXT_FLAG_CAP_SENTENCES
+
+                  persistNow = {
+                      o.put("t", titleEt.text.toString())
+                      o.put("b", bodyEt.text.toString())
+                      o.put("ts", System.currentTimeMillis())
+                      save()
+                  }
+
+                  holder.addView(titleEt, LinearLayout.LayoutParams(-1, -2))
+                  holder.addView(bodyEt, LinearLayout.LayoutParams(-1, 0, 1f).apply { topMargin = dp(6) })
+                  holder.addView(
+                      row(
+                          btn("Simpan") {
+                              persistNow?.invoke()
+                              toast("Tersimpan (terenkripsi)")
+                              showList()
+                          },
+                          btn("Tempel") {
+                              val t = clip()
+                              if (t.isBlank()) {
+                                  toast("Papan klip kosong")
+                              } else {
+                                  val cur = bodyEt.text.toString()
+                                  bodyEt.setText(if (cur.isEmpty()) t else cur + "\n" + t)
+                                  bodyEt.setSelection(bodyEt.text.length)
+                              }
+                          },
+                          btn("Salin") {
+                              val cm = getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+                              cm.setPrimaryClip(ClipData.newPlainText("catatan", bodyEt.text.toString()))
+                              toast("Isi catatan disalin")
+                          }
+                      )
+                  )
+                  holder.addView(
+                      row(
+                          btn("Buka tautan") {
+                              persistNow?.invoke()
+                              openLink(titleEt.text.toString() + " " + bodyEt.text.toString())
+                          },
+                          btn("Hapus") {
+                              persistNow = null
+                              notes.remove(idx)
+                              save()
+                              showList()
+                          },
+                          btn("Kembali") {
+                              persistNow?.invoke()
+                              showList()
+                          }
+                      )
+                  )
+              }
+          }
+          EOF_FILE_20
       - uses: gradle/actions/setup-gradle@v4
         with:
           gradle-version: 8.7
@@ -3604,5 +5480,5 @@ jobs:
         run: gradle assembleDebug --no-daemon
       - uses: actions/upload-artifact@v4
         with:
-          name: WebMelayang-APK
+          name: WebMelayang-APK-v6
           path: app/build/outputs/apk/debug/app-debug.apk
