@@ -962,7 +962,7 @@ jobs:
                   const val UA_LINUX = "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/140.0.0.0 Safari/537.36"
               }
 
-              private class Tab(val web: WebView, var wa: Boolean = false)
+              private class Tab(val web: WebView, var wa: Boolean = false, var priv: Boolean = false)
 
               private val tabs = ArrayList<Tab>()
               private var cur = 0
@@ -1540,6 +1540,114 @@ jobs:
                   }, 500)
               }
 
+              // ---------- Fitur tambahan menu titik tiga ----------
+
+              private fun copyUrl() {
+                  val u = web?.url ?: return
+                  val cm = getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+                  cm.setPrimaryClip(android.content.ClipData.newPlainText("url", u))
+                  toast("Tautan disalin")
+              }
+
+              private fun openExternal() {
+                  val u = web?.url ?: return
+                  try {
+                      startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(u)).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+                  } catch (e: Exception) {
+                      toast("Tidak ada aplikasi untuk membuka tautan")
+                  }
+              }
+
+              private fun scrollPage(toTop: Boolean) {
+                  web?.evaluateJavascript(
+                      if (toTop) "window.scrollTo(0,0);document.documentElement.scrollTop=0;document.body&&(document.body.scrollTop=0);"
+                      else "window.scrollTo(0,Math.max(document.body?document.body.scrollHeight:0,document.documentElement.scrollHeight));",
+                      null
+                  )
+              }
+
+              private fun cycleWindowSize() {
+                  if (minimized || customView != null || videoMode) {
+                      toast("Keluar dari mode video / layar penuh dulu")
+                      return
+                  }
+                  val dm = resources.displayMetrics
+                  val sw = dm.widthPixels
+                  val sh = dm.heightPixels
+                  val n = (prefs.getInt("wsize", 1) + 1) % 4
+                  val name: String
+                  val w: Int
+                  val h: Int
+                  when (n) {
+                      0 -> { name = "Kecil"; w = dp(260); h = dp(340) }
+                      1 -> { name = "Sedang"; w = dp(300); h = dp(420) }
+                      2 -> { name = "Besar"; w = sw * 85 / 100; h = sh * 70 / 100 }
+                      else -> { name = "Penuh"; w = sw; h = sh * 90 / 100 }
+                  }
+                  lp.width = w.coerceIn(dp(240), sw)
+                  lp.height = h.coerceIn(dp(160), sh)
+                  lp.x = lp.x.coerceIn(0, maxOf(0, sw - lp.width))
+                  lp.y = lp.y.coerceIn(0, maxOf(0, sh - lp.height))
+                  prefs.edit().putInt("wsize", n).apply()
+                  savePos()
+                  update()
+                  applyScale()
+                  toast("Ukuran jendela: " + name)
+              }
+
+              private fun closeOtherTabs() {
+                  if (tabs.size <= 1) return
+                  val keep = tabs[cur]
+                  for (t in ArrayList(tabs)) {
+                      if (t === keep) continue
+                      if (t.priv) wipeTab(t.web)
+                      webHolder?.removeView(t.web)
+                      t.web.destroy()
+                  }
+                  tabs.clear()
+                  tabs.add(keep)
+                  cur = 0
+                  selectTab(0)
+                  toast("Tab lain ditutup")
+              }
+
+              private fun wipeTab(w: WebView) {
+                  try {
+                      w.clearCache(true)
+                      w.clearHistory()
+                      w.clearFormData()
+                  } catch (e: Exception) {
+                  }
+              }
+
+              private fun newPrivateTab(url: String) {
+                  val wv = makeWebView()
+                  val t = addTab(wv)
+                  t.priv = true
+                  wv.settings.cacheMode = android.webkit.WebSettings.LOAD_NO_CACHE
+                  loadTarget(url)
+                  toast("Tab privat: riwayat & cache tidak disimpan")
+              }
+
+              private fun confirmClearData() = showPanel("confirm") { box ->
+                  panelRow(box, "Hapus cookie, cache, riwayat & data situs? Semua login (termasuk WhatsApp Web) akan keluar.") {}
+                  panelRow(box, "\uD83D\uDDD1  Ya, hapus semuanya") {
+                      hidePanel()
+                      clearSiteData()
+                  }
+                  panelRow(box, "\u2716  Batal") { hidePanel() }
+              }
+
+              private fun clearSiteData() {
+                  for (t in tabs) wipeTab(t.web)
+                  CookieManager.getInstance().removeAllCookies(null)
+                  CookieManager.getInstance().flush()
+                  android.webkit.WebStorage.getInstance().deleteAllData()
+                  prefs.edit().remove("hist").apply()
+                  web?.reload()
+                  toast("Data situs dihapus")
+              }
+
               // ---------- Aksesibilitas (tombol sistem) ----------
 
               private fun sys(action: Int) {
@@ -1618,6 +1726,7 @@ jobs:
 
               private fun closeTab(i: Int) {
                   if (i !in tabs.indices) return
+                  if (tabs[i].priv) wipeTab(tabs[i].web)
                   if (tabs.size == 1) {
                       closeWindow()
                       return
@@ -1667,6 +1776,13 @@ jobs:
                       gravity = Gravity.CENTER
                       setPadding(dp(4), 0, dp(4), 0)
                       setOnClickListener { action() }
+                  }
+
+              // Tombol navigasi (kembali, menu, muat ulang): lebih besar & area sentuh lebih lebar
+              private fun navBtn(t: String, action: () -> Unit): TextView =
+                  tb(t, Color.WHITE, 20f, action).apply {
+                      setPadding(dp(9), 0, dp(9), 0)
+                      minWidth = dp(40)
                   }
 
               private fun relayoutTop() {
@@ -1920,7 +2036,7 @@ jobs:
                       val title = t.web.title?.takeIf { it.isNotBlank() } ?: t.web.url ?: ("Tab " + (i + 1))
                       val row = LinearLayout(this).apply { gravity = Gravity.CENTER_VERTICAL }
                       val lb = TextView(this).apply {
-                          text = (if (i == cur) "\u25CF " else "\u25CB ") + title.take(60)
+                          text = (if (i == cur) "\u25CF " else "\u25CB ") + (if (t.priv) "\uD83D\uDD76 " else "") + title.take(60)
                           textSize = 15f
                           setTextColor(Color.parseColor("#3E2723"))
                           setPadding(dp(14), dp(10), dp(6), dp(10))
@@ -1954,22 +2070,45 @@ jobs:
                           f()
                       }
                   }
+                  val sizeNames = arrayOf("Kecil", "Sedang", "Besar", "Penuh")
+                  panelRow(box, "\u2014 Halaman \u2014") {}
                   item("\uD83D\uDD0E  Alamat / cari") { toggleUrlBar() }
                   item("\uD83D\uDD0D  Cari di halaman") { toggleFind() }
+                  item("\uD83D\uDCCB  Tempel & buka") { pasteAndGo() }
+                  item("\u25B6  Maju") { web?.let { if (it.canGoForward()) it.goForward() } }
+                  item("\u2B06  Ke atas halaman") { scrollPage(true) }
+                  item("\u2B07  Ke bawah halaman") { scrollPage(false) }
+                  item((if (prefs.getBoolean("desktop", false)) "\uD83D\uDCF1  Matikan" else "\uD83D\uDCBB  Nyalakan") + " mode desktop") {
+                      prefs.edit().putBoolean("desktop", !prefs.getBoolean("desktop", false)).apply()
+                  }
+                  item("\uD83D\uDD17  Bagikan tautan") { shareUrl() }
+                  item("\uD83D\uDCCE  Salin tautan") { copyUrl() }
+                  item("\uD83C\uDF10  Buka di browser luar") { openExternal() }
+                  panelRow(box, "\u2014 Tab \u2014") {}
                   item("\uD83D\uDDC2  Tab (" + tabs.size + ")") { toggleTabs() }
                   item("\u2795  Tab baru") { newTab("https://www.google.com") }
-                  item("\u25B6  Maju") { web?.let { if (it.canGoForward()) it.goForward() } }
-                  item("\uD83D\uDD58  Riwayat") { toggleHistory() }
-                  item("\uD83D\uDCCB  Tempel & buka") { pasteAndGo() }
+                  item("\uD83D\uDD76  Tab privat baru") { newPrivateTab("https://www.google.com") }
+                  item("\u2716  Tutup tab ini") { closeTab(cur) }
+                  if (tabs.size > 1) item("\u2716  Tutup tab lain") { closeOtherTabs() }
+                  panelRow(box, "\u2014 Tampilan \u2014") {}
                   item((if (prefs.getBoolean("dark", false)) "\u2600  Matikan" else "\uD83C\uDF19  Nyalakan") + " mode gelap") {
                       prefs.edit().putBoolean("dark", !prefs.getBoolean("dark", false)).apply()
                   }
                   item("\uD83D\uDD20  Ukuran teks situs: " + textZoomOf(web) + "%") { cycleTextZoom() }
+                  item("\u2922  Ukuran jendela: " + sizeNames[prefs.getInt("wsize", 1).coerceIn(0, 3)]) { cycleWindowSize() }
                   item(if (videoMode) "\uD83C\uDF9E  Keluar mode video 16:9" else "\uD83C\uDF9E  Mode video 16:9") {
                       if (videoMode) exitVideoMode() else enterVideoMode()
                   }
-                  item("\uD83D\uDD17  Bagikan tautan") { shareUrl() }
-                  item("\u2716  Tutup tab ini") { closeTab(cur) }
+                  panelRow(box, "\u2014 Privasi & data \u2014") {}
+                  item("\uD83D\uDD58  Riwayat") { toggleHistory() }
+                  item((if (prefs.getBoolean("adblock", true)) "\uD83D\uDEAB  Matikan" else "\uD83D\uDEE1  Nyalakan") + " blokir iklan & popup") {
+                      prefs.edit().putBoolean("adblock", !prefs.getBoolean("adblock", true)).apply()
+                      web?.reload()
+                  }
+                  panelRow(box, "\uD83D\uDDD1  Hapus data situs (cookie, cache)") {
+                      hidePanel()
+                      confirmClearData()
+                  }
                   panelRow(box, "\u2014 Tombol sistem (aksesibilitas) \u2014") {}
                   item("\u25C0  Kembali (sistem)") { sys(AccSvc.GLOBAL_ACTION_BACK) }
                   item("\u2302  Layar utama") { sys(AccSvc.GLOBAL_ACTION_HOME) }
@@ -2279,7 +2418,7 @@ jobs:
                                   updateUrlBar(url)
                                   setProgress(100)
                               }
-                              addHistory(url)
+                              if (tabOf(view)?.priv != true) addHistory(url)
                           }
 
                           override fun onReceivedError(view: WebView?, request: WebResourceRequest?, error: WebResourceError?) {
@@ -2471,12 +2610,12 @@ jobs:
                       setBackgroundColor(Color.parseColor("#263238"))
                       gravity = Gravity.CENTER_VERTICAL
                   }
-                  b.addView(tb("\u25C0") {
+                  b.addView(navBtn("\u25C0") {
                       if (waMode) web?.evaluateJavascript("window.__walBack&&window.__walBack()", null)
                       else web?.let { if (it.canGoBack()) it.goBack() }
                   }, LinearLayout.LayoutParams(-2, -1))
-                  b.addView(tb("\u22EE") { toggleMenu() }, LinearLayout.LayoutParams(-2, -1))
-                  b.addView(tb("\u27F3") { web?.reload() }, LinearLayout.LayoutParams(-2, -1))
+                  b.addView(navBtn("\u22EE") { toggleMenu() }, LinearLayout.LayoutParams(-2, -1))
+                  b.addView(navBtn("\u27F3") { web?.reload() }, LinearLayout.LayoutParams(-2, -1))
                   b.addView(title, LinearLayout.LayoutParams(0, -1, 1f))
                   b.addView(tb("\u2605") { toggleFavPanel() }, LinearLayout.LayoutParams(-2, -1))
                   b.addView(kbBtn, LinearLayout.LayoutParams(-2, -1))
