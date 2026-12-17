@@ -82,6 +82,7 @@ jobs:
           <manifest xmlns:android="http://schemas.android.com/apk/res/android">
 
               <uses-permission android:name="android.permission.INTERNET" />
+              <uses-permission android:name="android.permission.WAKE_LOCK" />
               <uses-permission android:name="android.permission.SYSTEM_ALERT_WINDOW" />
               <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
               <uses-permission android:name="android.permission.FOREGROUND_SERVICE_SPECIAL_USE" />
@@ -121,20 +122,6 @@ jobs:
                   <meta-data
                       android:name="android.webkit.WebView.EnableSafeBrowsing"
                       android:value="true" />
-
-                  <activity
-                      android:name=".NotesActivity"
-                      android:exported="false"
-                      android:excludeFromRecents="true"
-                      android:taskAffinity=""
-                      android:theme="@android:style/Theme.DeviceDefault.Light.NoActionBar"
-                      android:windowSoftInputMode="adjustResize" />
-
-                  <activity
-                      android:name=".MusicActivity"
-                      android:exported="false"
-                      android:taskAffinity=""
-                      android:theme="@android:style/Theme.DeviceDefault.Light.NoActionBar" />
 
                   <service
                       android:name=".MusicService"
@@ -1135,6 +1122,7 @@ jobs:
               companion object {
                   var pendingCb: ValueCallback<Array<Uri>>? = null
                   var permDone: (() -> Unit)? = null
+                  var authDone: ((Boolean) -> Unit)? = null
                   const val UA_WINDOWS = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/140.0.0.0 Safari/537.36"
                   const val UA_LINUX = "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/140.0.0.0 Safari/537.36"
               }
@@ -1169,6 +1157,14 @@ jobs:
               private var clickBtn: TextView? = null
               private var favPanel: android.widget.ScrollView? = null
               private var favListBox: LinearLayout? = null
+              private var appBox: FrameLayout? = null
+              private var notesPanel: NotesPanel? = null
+              private var musicPanel: MusicPanel? = null
+              private val screenOff = object : android.content.BroadcastReceiver() {
+                  override fun onReceive(c: Context?, i: Intent?) {
+                      if (notesPanel?.lockOn() == true) closeApp()
+                  }
+              }
               private var alphaLevel = 1.0f
               private var pendingChat: String? = null
               private var customView: View? = null
@@ -1686,6 +1682,7 @@ jobs:
               private fun tabOf(v: WebView?): Tab? = tabs.firstOrNull { it.web === v }
 
               private fun loadTarget(url: String) {
+                  closeApp()
                   val wa = url.contains("web.whatsapp.com")
                   if (wa != waMode) {
                       waMode = wa
@@ -2168,6 +2165,7 @@ jobs:
               }
 
               private fun selectTab(i: Int) {
+                  closeApp()
                   if (i !in tabs.indices) return
                   if (findRow?.visibility == View.VISIBLE) web?.clearMatches()
                   cur = i
@@ -2289,6 +2287,7 @@ jobs:
               }
 
               private fun showUrlBar(on: Boolean) {
+                  if (on) closeApp()
                   val r = urlRow ?: return
                   r.visibility = if (on) View.VISIBLE else View.GONE
                   relayoutTop()
@@ -2310,6 +2309,7 @@ jobs:
               private fun toggleUrlBar() = showUrlBar(urlRow?.visibility != View.VISIBLE)
 
               private fun toggleFind() {
+                  if (findRow?.visibility != View.VISIBLE) closeApp()
                   val r = findRow ?: return
                   val on = r.visibility != View.VISIBLE
                   r.visibility = if (on) View.VISIBLE else View.GONE
@@ -2527,11 +2527,30 @@ jobs:
                   }
               }
 
-              private fun toggleMenu() = showPanel("menu") { box ->
+              private fun refreshMenu() {
+                  ui.postDelayed({
+                      val p = favPanel
+                      if (p != null && p.visibility == View.VISIBLE && panelKind == "menu") {
+                          val y = p.scrollY
+                          panelKind = ""
+                          toggleMenu()
+                          p.post { p.scrollTo(0, y) }
+                      }
+                  }, 250)
+              }
+
+              private fun toggleMenu(): Unit = showPanel("menu") { box ->
                   fun item(t: String, f: () -> Unit) {
                       panelRow(box, t) {
                           hidePanel()
                           f()
+                      }
+                  }
+                  // Untuk fitur pengaturan: menu tetap terbuka di posisi yang sama
+                  fun keep(t: String, f: () -> Unit) {
+                      panelRow(box, t) {
+                          f()
+                          refreshMenu()
                       }
                   }
                   val sizeNames = arrayOf("Kecil", "Sedang", "Besar", "Penuh")
@@ -2542,19 +2561,19 @@ jobs:
                   item("\u25B6  Maju") { web?.let { if (it.canGoForward()) it.goForward() } }
                   item("\u2B06  Ke atas halaman") { scrollPage(true) }
                   item("\u2B07  Ke bawah halaman") { scrollPage(false) }
-                  item((if (prefs.getBoolean("desktop", false)) "\uD83D\uDCF1  Matikan" else "\uD83D\uDCBB  Nyalakan") + " mode desktop") {
+                  keep((if (prefs.getBoolean("desktop", false)) "\uD83D\uDCF1  Matikan" else "\uD83D\uDCBB  Nyalakan") + " mode desktop") {
                       prefs.edit().putBoolean("desktop", !prefs.getBoolean("desktop", false)).apply()
                   }
                   item("\uD83D\uDD17  Bagikan tautan") { shareUrl() }
-                  item("\uD83D\uDCCE  Salin tautan") { copyUrl() }
+                  keep("\uD83D\uDCCE  Salin tautan") { copyUrl() }
                   item("\uD83C\uDF10  Buka di browser luar") { openExternal() }
                   item("\uD83D\uDCD6  Mode baca") { readerMode() }
                   item("\uD83D\uDCCF  Perkiraan waktu baca") { readingTime() }
                   item("\uD83E\uDDF9  Sembunyikan elemen mengganggu (ketuk elemen)") { toggleHideElements() }
-                  item("\uD83D\uDCDC  Gulir otomatis: " + scrollNames[autoScrollIdx]) { cycleAutoScroll() }
+                  keep("\uD83D\uDCDC  Gulir otomatis: " + scrollNames[autoScrollIdx]) { cycleAutoScroll() }
                   item("\uD83D\uDCF8  Simpan tangkapan halaman ke Download") { shotPage() }
                   item("\uD83D\uDCF2  Kode QR tautan ini") { showQr() }
-                  item("\uD83C\uDFE0  Jadikan halaman ini halaman awal") { setHome() }
+                  keep("\uD83C\uDFE0  Jadikan halaman ini halaman awal") { setHome() }
                   item("\uD83C\uDF0D  Terjemahkan halaman ke Indonesia") { translatePage() }
                   panelRow(box, "\u2014 Tab \u2014") {}
                   item("\uD83D\uDDC2  Tab (" + tabs.size + ")") { toggleTabs() }
@@ -2563,54 +2582,54 @@ jobs:
                   item("\u2716  Tutup tab ini") { closeTab(cur) }
                   if (tabs.size > 1) item("\u2716  Tutup tab lain") { closeOtherTabs() }
                   panelRow(box, "\u2014 Tampilan \u2014") {}
-                  item((if (prefs.getBoolean("dark", false)) "\u2600  Matikan" else "\uD83C\uDF19  Nyalakan") + " mode gelap") {
+                  keep((if (prefs.getBoolean("dark", false)) "\u2600  Matikan" else "\uD83C\uDF19  Nyalakan") + " mode gelap") {
                       prefs.edit().putBoolean("dark", !prefs.getBoolean("dark", false)).apply()
                   }
-                  item("\uD83D\uDD20  Ukuran teks situs: " + textZoomOf(web) + "%") { cycleTextZoom() }
-                  item("\u2922  Ukuran jendela: " + sizeNames[prefs.getInt("wsize", 1).coerceIn(0, 3)]) { cycleWindowSize() }
-                  item((if ((lp.flags and WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON) != 0) "\uD83D\uDCA1  Izinkan layar mati" else "\uD83D\uDCA1  Jaga layar tetap menyala")) {
+                  keep("\uD83D\uDD20  Ukuran teks situs: " + textZoomOf(web) + "%") { cycleTextZoom() }
+                  keep("\u2922  Ukuran jendela: " + sizeNames[prefs.getInt("wsize", 1).coerceIn(0, 3)]) { cycleWindowSize() }
+                  keep((if ((lp.flags and WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON) != 0) "\uD83D\uDCA1  Izinkan layar mati" else "\uD83D\uDCA1  Jaga layar tetap menyala")) {
                       toggleKeepScreenOn()
                   }
-                  item("\u2B50  Simpan halaman ke favorit") { addCurrentToFavs() }
+                  keep("\u2B50  Simpan halaman ke favorit") { addCurrentToFavs() }
                   panelRow(box, "\u2014 Video \u2014") {}
                   item(if (videoMode) "\uD83C\uDF9E  Keluar mode video 16:9" else "\uD83C\uDF9E  Mode video 16:9") {
                       if (videoMode) exitVideoMode() else enterVideoMode()
                   }
-                  item("\u26F6  Layar penuh video: " + (if (prefs.getBoolean("fullinwin", false)) "di dalam jendela" else "seluruh layar")) {
+                  keep("\u26F6  Layar penuh video: " + (if (prefs.getBoolean("fullinwin", false)) "di dalam jendela" else "seluruh layar")) {
                       val on = !prefs.getBoolean("fullinwin", false)
                       prefs.edit().putBoolean("fullinwin", on).apply()
                       for (t in tabs) t.web.evaluateJavascript("window.__fswOn=" + on + ";window.__fswExit&&window.__fswExit();", null)
                       toast(if (on) "Layar penuh video hanya mengisi jendela melayang" else "Layar penuh video mengisi seluruh layar")
                   }
-                  item("\u23E9  Kecepatan video: " + prefs.getFloat("vrate", 1f) + "x") { cycleVideoSpeed() }
-                  item("\uD83D\uDD01  Ulangi video (loop)") { toggleVideoLoop() }
-                  item("\uD83D\uDD07  Bisukan / aktifkan suara video") { toggleVideoMute() }
-                  item((if (prefs.getBoolean("autoresume", true)) "\u23F8  Matikan" else "\u25B6  Nyalakan") + " lanjut otomatis bila video terjeda sendiri") {
+                  keep("\u23E9  Kecepatan video: " + prefs.getFloat("vrate", 1f) + "x") { cycleVideoSpeed() }
+                  keep("\uD83D\uDD01  Ulangi video (loop)") { toggleVideoLoop() }
+                  keep("\uD83D\uDD07  Bisukan / aktifkan suara video") { toggleVideoMute() }
+                  keep((if (prefs.getBoolean("autoresume", true)) "\u23F8  Matikan" else "\u25B6  Nyalakan") + " lanjut otomatis bila video terjeda sendiri") {
                       prefs.edit().putBoolean("autoresume", !prefs.getBoolean("autoresume", true)).apply()
                       toast("Berlaku di halaman yang dimuat berikutnya")
                   }
                   panelRow(box, "\u2014 Privasi & data \u2014") {}
                   item("\uD83D\uDD58  Riwayat") { toggleHistory() }
-                  item((if (prefs.getBoolean("noimg", false)) "\uD83D\uDDBC  Nyalakan gambar" else "\uD83D\uDCC9  Hemat data (matikan gambar)")) { toggleSaveImages() }
-                  item((if (prefs.getBoolean("adblock", true)) "\uD83D\uDEAB  Matikan" else "\uD83D\uDEE1  Nyalakan") + " blokir iklan & popup") {
+                  keep((if (prefs.getBoolean("noimg", false)) "\uD83D\uDDBC  Nyalakan gambar" else "\uD83D\uDCC9  Hemat data (matikan gambar)")) { toggleSaveImages() }
+                  keep((if (prefs.getBoolean("adblock", true)) "\uD83D\uDEAB  Matikan" else "\uD83D\uDEE1  Nyalakan") + " blokir iklan & popup") {
                       prefs.edit().putBoolean("adblock", !prefs.getBoolean("adblock", true)).apply()
                       web?.reload()
                   }
                   item("\uD83D\uDDD1  Data situs (hapus satu per satu)") { toggleSites() }
-                  item((if (prefs.getBoolean("block3p", true)) "\uD83C\uDF6A  Izinkan" else "\uD83C\uDF6A  Blokir") + " cookie pihak ketiga") { toggle3p() }
+                  keep((if (prefs.getBoolean("block3p", true)) "\uD83C\uDF6A  Izinkan" else "\uD83C\uDF6A  Blokir") + " cookie pihak ketiga") { toggle3p() }
                   item("\uD83E\uDDF9  Hapus semua jejak (cookie, cache, riwayat)") { clearAllTraces() }
-                  item("\uD83D\uDD04  Muat ulang otomatis: " + (if (autoRefMs == 0L) "mati" else (autoRefMs / 1000L).toString() + " dtk")) { cycleAutoRefresh() }
-                  item("\u23F2  Tutup jendela otomatis: " + (if (autoStopMin == 0) "mati" else autoStopMin.toString() + " menit")) { cycleAutoStop() }
-                  item("\uD83D\uDCD3  Simpan halaman ini ke buku catatan") { savePageToNotes() }
-                  item("\uD83D\uDCDD  Simpan teks halaman ke buku catatan") { savePageText() }
-                  item("\uD83C\uDF05  Filter hangat malam: " + tintNames[prefs.getInt("tint", 0).coerceIn(0, 3)]) { cycleTint() }
-                  item("\uD83D\uDE34  Timer tidur media: " + (if (sleepMin == 0) "mati" else sleepMin.toString() + " menit")) { cycleSleep() }
-                  item("\u23F8  Jeda semua media di halaman") { pauseAllMedia() }
-                  item("\uD83D\uDCCB  Hapus isi papan klip") { clearClipboardNow() }
+                  keep("\uD83D\uDD04  Muat ulang otomatis: " + (if (autoRefMs == 0L) "mati" else (autoRefMs / 1000L).toString() + " dtk")) { cycleAutoRefresh() }
+                  keep("\u23F2  Tutup jendela otomatis: " + (if (autoStopMin == 0) "mati" else autoStopMin.toString() + " menit")) { cycleAutoStop() }
+                  keep("\uD83D\uDCD3  Simpan halaman ini ke buku catatan") { savePageToNotes() }
+                  keep("\uD83D\uDCDD  Simpan teks halaman ke buku catatan") { savePageText() }
+                  keep("\uD83C\uDF05  Filter hangat malam: " + tintNames[prefs.getInt("tint", 0).coerceIn(0, 3)]) { cycleTint() }
+                  keep("\uD83D\uDE34  Timer tidur media: " + (if (sleepMin == 0) "mati" else sleepMin.toString() + " menit")) { cycleSleep() }
+                  keep("\u23F8  Jeda semua media di halaman") { pauseAllMedia() }
+                  keep("\uD83D\uDCCB  Hapus isi papan klip") { clearClipboardNow() }
                   panelRow(box, "\u2014 Musik & suara \u2014") {}
                   item("\uD83C\uDFB5  Pemutar musik") { openMusic() }
-                  item(if (MusicState.playing) "\u23F8  Jeda musik" else "\u25B6  Putar musik") { musicCmd(MusicService.A_TOGGLE) }
-                  item("\u23ED  Lagu berikutnya") { musicCmd(MusicService.A_NEXT) }
+                  keep(if (MusicState.playing) "\u23F8  Jeda musik" else "\u25B6  Putar musik") { musicCmd(MusicService.A_TOGGLE) }
+                  keep("\u23ED  Lagu berikutnya") { musicCmd(MusicService.A_NEXT) }
                   panelRow(box, "\uD83D\uDD0A  Volume naik") { adjustVol(android.media.AudioManager.ADJUST_RAISE) }
                   panelRow(box, "\uD83D\uDD09  Volume turun") { adjustVol(android.media.AudioManager.ADJUST_LOWER) }
                   panelRow(box, "\u2014 Aplikasi \u2014") {}
@@ -2818,6 +2837,7 @@ jobs:
               }
 
               private fun savePageText() {
+                  if (notesPanel != null) closeApp()
                   val w = web ?: return
                   val u = w.url ?: return
                   if (!u.startsWith("https://")) {
@@ -2948,20 +2968,115 @@ jobs:
               private var clearArmedAt = 0L
 
               private fun openNotes() {
-                  minimize()
-                  try {
-                      startActivity(Intent(this, NotesActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
-                  } catch (e: Exception) {
-                      toast("Gagal membuka buku catatan")
+                  val km = getSystemService(Context.KEYGUARD_SERVICE) as android.app.KeyguardManager
+                  if (notesPanel != null) return
+                  if (prefs.getBoolean("locknotes", true) && km.isDeviceSecure) {
+                      // Jendela mengecil hanya selama dialog kunci layar sistem tampil
+                      exitFull()
+                      minimize()
+                      authDone = { ok ->
+                          expand()
+                          if (ok) showNotes()
+                      }
+                      try {
+                          startActivity(Intent(this, PickerActivity::class.java).putExtra("auth", true).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+                      } catch (e: Exception) {
+                          authDone = null
+                          expand()
+                          toast("Gagal membuka verifikasi")
+                      }
+                  } else {
+                      showNotes()
                   }
               }
 
+              private fun showNotes() {
+                  closeApp()
+                  val p = NotesPanel(
+                      this,
+                      { et -> focusOnTouch(et) },
+                      { done -> readClipboard(done) },
+                      { u ->
+                          closeApp()
+                          loadTarget(u)
+                      },
+                      { hideIme() },
+                      { closeApp() }
+                  )
+                  notesPanel = p
+                  showApp(p.view)
+                  // Catatan tidak ikut tertangkap tangkapan layar
+                  setFlag(WindowManager.LayoutParams.FLAG_SECURE, true)
+                  update()
+              }
+
               private fun openMusic() {
+                  if (musicPanel != null) return
+                  closeApp()
+                  val p = MusicPanel(this, { pickSongs() }, { closeApp() })
+                  musicPanel = p
+                  showApp(p.view)
+                  p.start()
+              }
+
+              private fun showApp(v: View) {
+                  exitFull()
+                  if (videoMode) exitVideoMode()
+                  hidePanel()
+                  showUrlBar(false)
+                  if (findRow?.visibility == View.VISIBLE) toggleFind()
+                  appBox?.addView(v, FrameLayout.LayoutParams(-1, -1))
+                  appBox?.visibility = View.VISIBLE
+              }
+
+              private fun closeApp() {
+                  if (notesPanel == null && musicPanel == null) return
+                  notesPanel?.persist()
+                  musicPanel?.stop()
+                  val wasNotes = notesPanel != null
+                  notesPanel = null
+                  musicPanel = null
+                  hideIme()
+                  appBox?.removeAllViews()
+                  appBox?.visibility = View.GONE
+                  if (wasNotes) {
+                      setFlag(WindowManager.LayoutParams.FLAG_SECURE, false)
+                      update()
+                  }
+              }
+
+              // Android hanya mengizinkan membaca papan klip saat jendela sedang fokus
+              private fun readClipboard(done: (String) -> Unit) {
+                  setFocusable(true)
+                  ui.postDelayed({
+                      val cm = getSystemService(Context.CLIPBOARD_SERVICE) as android.content.ClipboardManager
+                      val t = try {
+                          cm.primaryClip?.getItemAt(0)?.coerceToText(this)?.toString() ?: ""
+                      } catch (e: Exception) {
+                          ""
+                      }
+                      done(t)
+                  }, 250)
+              }
+
+              private fun pickSongs() {
+                  pendingCb?.onReceiveValue(null)
+                  pendingCb = ValueCallback { uris ->
+                      expand()
+                      if (uris != null) musicPanel?.addSongs(uris)
+                  }
                   minimize()
                   try {
-                      startActivity(Intent(this, MusicActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+                      startActivity(
+                          Intent(this, PickerActivity::class.java)
+                              .putExtra("multiple", true)
+                              .putExtra("types", arrayOf("audio/*"))
+                              .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                      )
                   } catch (e: Exception) {
-                      toast("Gagal membuka pemutar musik")
+                      pendingCb = null
+                      expand()
+                      toast("Tidak ada pemilih berkas")
                   }
               }
 
@@ -3013,6 +3128,7 @@ jobs:
               }
 
               private fun savePageToNotes() {
+                  if (notesPanel != null) closeApp()
                   val w = web ?: return
                   val u = w.url ?: return
                   if (!u.startsWith("https://")) {
@@ -3089,6 +3205,7 @@ jobs:
                   super.onCreate()
                   Vault.migrate(prefs, "hist")
                   Vault.migrate(prefs, "favs")
+                  registerReceiver(screenOff, android.content.IntentFilter(Intent.ACTION_SCREEN_OFF))
               }
 
               override fun onBind(intent: Intent?): IBinder? = null
@@ -3105,6 +3222,17 @@ jobs:
                       } else {
                           setClickThrough(!clickThrough)
                       }
+                      return START_NOT_STICKY
+                  }
+                  if (intent?.action == "MUSIC") {
+                      if (root == null) {
+                          buildWindow()
+                          web?.loadUrl("https://www.google.com")
+                      } else {
+                          showWindow()
+                          expand()
+                      }
+                      openMusic()
                       return START_NOT_STICKY
                   }
                   if (intent?.action == "SHOW") {
@@ -3145,6 +3273,7 @@ jobs:
 
               private fun hideWindow() {
                   if (shown) {
+                      closeApp()
                       exitFull()
                       hideIme()
                       root?.let { wm?.removeView(it) }
@@ -3174,6 +3303,7 @@ jobs:
                       relayoutTop()
                   }
                   web?.visibility = if (mini) View.INVISIBLE else View.VISIBLE
+                  appBox?.visibility = if (!mini && (notesPanel != null || musicPanel != null)) View.VISIBLE else View.GONE
                   bar?.visibility = if (mini) View.GONE else View.VISIBLE
                   handle?.visibility = if (mini) View.GONE else View.VISIBLE
                   bubble?.visibility = if (mini) View.VISIBLE else View.GONE
@@ -3182,6 +3312,7 @@ jobs:
 
               private fun minimize() {
                   if (minimized || customView != null) return
+                  if (notesPanel?.lockOn() == true) closeApp() else notesPanel?.persist()
                   savedNormal = intArrayOf(lp.x, lp.y, lp.width, lp.height)
                   hideIme()
                   minimized = true
@@ -3619,7 +3750,10 @@ jobs:
                       gravity = Gravity.CENTER_VERTICAL
                   }
                   b.addView(navBtn("\u25C0") {
-                      if (waMode) web?.evaluateJavascript("window.__walBack&&window.__walBack()", null)
+                      if (notesPanel != null || musicPanel != null) {
+                          if (notesPanel?.back() != true) closeApp()
+                      }
+                      else if (waMode) web?.evaluateJavascript("window.__walBack&&window.__walBack()", null)
                       else web?.let { w ->
                           // Bila video sedang layar penuh di dalam jendela, tombol kembali keluar dari layar penuh dulu
                           w.evaluateJavascript("(window.__fswExit&&window.__fswExit())||false") { r ->
@@ -3674,6 +3808,18 @@ jobs:
                   })
                   favPanel = fp
                   favListBox = fl
+
+                  // Tempat buku catatan / pemutar musik, di posisi halaman web (di bawah panel menu)
+                  val ab = FrameLayout(this).apply {
+                      setBackgroundColor(Color.parseColor("#F3E7CB"))
+                      isClickable = true
+                      visibility = View.GONE
+                  }
+                  r.addView(ab, r.indexOfChild(fp), FrameLayout.LayoutParams(-1, -1).apply {
+                      topMargin = dp(40)
+                      bottomMargin = dp(36)
+                  })
+                  appBox = ab
 
                   val bb = TextView(this).apply {
                       text = "\uD83C\uDF10"
@@ -3796,6 +3942,10 @@ jobs:
                   pendingCb?.onReceiveValue(null)
                   pendingCb = null
                   permDone = null
+                  authDone = null
+                  unregisterReceiver(screenOff)
+                  notesPanel?.persist()
+                  musicPanel?.stop()
                   exitFull()
                   if (shown) root?.let { wm?.removeView(it) }
                   shown = false
@@ -3825,6 +3975,12 @@ jobs:
               override fun onCreate(savedInstanceState: Bundle?) {
                   super.onCreate(savedInstanceState)
                   if (savedInstanceState != null) return
+                  if (intent.getBooleanExtra("auth", false)) {
+                      val km = getSystemService(KEYGUARD_SERVICE) as android.app.KeyguardManager
+                      val i = km.createConfirmDeviceCredentialIntent("Buku Catatan", "Verifikasi untuk membuka catatan")
+                      if (i != null) startActivityForResult(i, 2) else finish()
+                      return
+                  }
                   val multiple = intent.getBooleanExtra("multiple", false)
                   val types = (intent.getStringArrayExtra("types") ?: arrayOf<String>()).filter { it.contains("/") }
                   val pick = Intent(Intent.ACTION_OPEN_DOCUMENT)
@@ -3846,6 +4002,13 @@ jobs:
 
               override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
                   super.onActivityResult(requestCode, resultCode, data)
+                  if (requestCode == 2) {
+                      val done = FloatService.authDone
+                      FloatService.authDone = null
+                      finish()
+                      done?.invoke(resultCode == RESULT_OK)
+                      return
+                  }
                   var out: Array<Uri>? = null
                   if (resultCode == RESULT_OK && data != null) {
                       val list = ArrayList<Uri>()
@@ -4396,7 +4559,7 @@ jobs:
           import org.json.JSONArray
           import org.json.JSONObject
 
-          // Status pemutar musik yang dipakai bersama oleh MusicService dan MusicActivity.
+          // Status pemutar musik yang dipakai bersama oleh MusicService dan MusicPanel.
           object MusicState {
               var uris: List<String> = emptyList()
               var names: List<String> = emptyList()
@@ -4503,13 +4666,13 @@ jobs:
                   var inst: MusicService? = null
 
                   fun pos(): Int = try {
-                      inst?.mp?.currentPosition ?: 0
+                      inst?.let { if (it.ready) it.mp?.currentPosition else 0 } ?: 0
                   } catch (e: Exception) {
                       0
                   }
 
                   fun dur(): Int = try {
-                      inst?.mp?.duration ?: 0
+                      inst?.let { if (it.ready) it.mp?.duration else 0 } ?: 0
                   } catch (e: Exception) {
                       0
                   }
@@ -4521,6 +4684,10 @@ jobs:
               private var resumeOnFocus = false
               private var errCount = 0
               private var started = false
+              private var ready = false
+              private var wantPlay = false
+              private var gapLock: android.os.PowerManager.WakeLock? = null
+              private val prepTimeout = Runnable { skipFailed() }
 
               private val noisy = object : BroadcastReceiver() {
                   override fun onReceive(c: Context?, i: Intent?) {
@@ -4585,7 +4752,7 @@ jobs:
                       stopPlayback()
                   } else if (a == A_SEEK) {
                       try {
-                          mp?.seekTo(intent?.getIntExtra("ms", 0) ?: 0)
+                          if (ready) mp?.seekTo(intent?.getIntExtra("ms", 0) ?: 0)
                       } catch (e: Exception) {
                       }
                   } else if (a == A_SLEEP) {
@@ -4618,8 +4785,8 @@ jobs:
 
               private fun buildNotif(): Notification {
                   val title = if (MusicState.index in MusicState.names.indices) MusicState.names[MusicState.index] else "Pemutar musik"
-                  val open = PendingIntent.getActivity(
-                      this, 99, Intent(this, MusicActivity::class.java), PendingIntent.FLAG_IMMUTABLE
+                  val open = PendingIntent.getForegroundService(
+                      this, 99, Intent(this, FloatService::class.java).setAction("MUSIC"), PendingIntent.FLAG_IMMUTABLE
                   )
                   val prev = act(A_PREV, 1)
                   val tog = act(A_TOGGLE, 2)
@@ -4657,7 +4824,7 @@ jobs:
 
               private fun focus(): Boolean {
                   val am = getSystemService(AUDIO_SERVICE) as AudioManager
-                  val r = AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN)
+                  val r = focusReq ?: AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN)
                       .setAudioAttributes(
                           AudioAttributes.Builder()
                               .setUsage(AudioAttributes.USAGE_MEDIA)
@@ -4671,6 +4838,8 @@ jobs:
               }
 
               private fun release() {
+                  ready = false
+                  ui.removeCallbacks(prepTimeout)
                   try {
                       mp?.release()
                   } catch (e: Exception) {
@@ -4688,8 +4857,13 @@ jobs:
                   val idx = ((i % n) + n) % n
                   MusicState.index = idx
                   release()
+                  wantPlay = true
+                  holdAwake()
                   try {
                       val p = MediaPlayer()
+                      mp = p
+                      // CPU tetap bangun selama memutar, juga saat layar mati
+                      p.setWakeMode(applicationContext, android.os.PowerManager.PARTIAL_WAKE_LOCK)
                       p.setAudioAttributes(
                           AudioAttributes.Builder()
                               .setUsage(AudioAttributes.USAGE_MEDIA)
@@ -4697,35 +4871,56 @@ jobs:
                               .build()
                       )
                       p.setDataSource(this, Uri.parse(MusicState.uris[idx]))
-                      p.setOnCompletionListener { onDone() }
+                      p.setOnCompletionListener { ui.post { if (p === mp) onDone() } }
                       p.setOnErrorListener { _, _, _ ->
-                          errCount += 1
-                          if (errCount > MusicState.uris.size) {
-                              errCount = 0
-                              Toast.makeText(this, "Lagu tidak bisa diputar", Toast.LENGTH_SHORT).show()
-                              stopPlayback()
-                          } else {
-                              next(true)
-                          }
+                          ui.post { if (p === mp) skipFailed() }
                           true
                       }
                       p.setOnPreparedListener { m ->
-                          errCount = 0
-                          if (focus()) {
-                              m.start()
-                              MusicState.playing = true
-                          } else {
-                              MusicState.playing = false
+                          if (m === mp) {
+                              ui.removeCallbacks(prepTimeout)
+                              ready = true
+                              errCount = 0
+                              if (wantPlay && focus()) {
+                                  m.start()
+                                  MusicState.playing = true
+                              } else {
+                                  MusicState.playing = false
+                              }
+                              letSleep()
+                              refreshNotif()
                           }
-                          refreshNotif()
                       }
-                      mp = p
+                      ui.postDelayed(prepTimeout, 15000L)
                       p.prepareAsync()
                   } catch (e: Exception) {
-                      MusicState.playing = false
-                      Toast.makeText(this, "Gagal memutar lagu", Toast.LENGTH_SHORT).show()
-                      refreshNotif()
+                      skipFailed()
                   }
+              }
+
+              // Lagu rusak atau hilang dilewati; berhenti hanya bila semuanya gagal
+              private fun skipFailed() {
+                  release()
+                  errCount += 1
+                  if (errCount >= MusicState.uris.size) {
+                      errCount = 0
+                      Toast.makeText(this, "Lagu tidak bisa diputar", Toast.LENGTH_SHORT).show()
+                      stopPlayback()
+                  } else {
+                      ui.post { next(true) }
+                  }
+              }
+
+              private fun holdAwake() {
+                  if (gapLock == null) {
+                      val pm = getSystemService(POWER_SERVICE) as android.os.PowerManager
+                      gapLock = pm.newWakeLock(android.os.PowerManager.PARTIAL_WAKE_LOCK, "floatweb:music").apply { setReferenceCounted(false) }
+                  }
+                  gapLock?.acquire(30000L)
+              }
+
+              private fun letSleep() {
+                  gapLock?.let { if (it.isHeld) it.release() }
               }
 
               private fun onDone() {
@@ -4749,6 +4944,8 @@ jobs:
               private fun toggle() {
                   if (mp == null) {
                       playIndex(if (MusicState.index < 0) 0 else MusicState.index)
+                  } else if (!ready) {
+                      return
                   } else if (MusicState.playing) {
                       resumeOnFocus = false
                       pause()
@@ -4758,6 +4955,7 @@ jobs:
               }
 
               private fun pause() {
+                  wantPlay = false
                   try {
                       mp?.pause()
                   } catch (e: Exception) {
@@ -4767,7 +4965,8 @@ jobs:
               }
 
               private fun resume() {
-                  if (mp == null) return
+                  if (mp == null || !ready) return
+                  wantPlay = true
                   try {
                       if (focus()) {
                           mp?.start()
@@ -4780,6 +4979,8 @@ jobs:
 
               private fun stopPlayback() {
                   release()
+                  ui.removeCallbacksAndMessages(null)
+                  letSleep()
                   MusicState.playing = false
                   MusicState.sleepAt = 0L
                   ui.removeCallbacks(sleepRun)
@@ -4793,8 +4994,9 @@ jobs:
               }
 
               override fun onDestroy() {
-                  ui.removeCallbacks(sleepRun)
+                  ui.removeCallbacksAndMessages(null)
                   release()
+                  letSleep()
                   MusicState.playing = false
                   try {
                       unregisterReceiver(noisy)
@@ -4806,21 +5008,26 @@ jobs:
           }
           EOF_FILE_18
           mkdir -p app/src/main/java/com/example/floatweb
-          cat > app/src/main/java/com/example/floatweb/MusicActivity.kt <<'EOF_FILE_19'
+          cat > app/src/main/java/com/example/floatweb/MusicPanel.kt <<'EOF_FILE_19'
           package com.example.floatweb
 
-          import android.app.Activity
           import android.content.Context
           import android.content.Intent
+          import android.content.res.ColorStateList
+          import android.graphics.Bitmap
+          import android.graphics.BitmapFactory
           import android.graphics.Color
           import android.graphics.Typeface
           import android.graphics.drawable.GradientDrawable
           import android.media.AudioManager
+          import android.media.MediaMetadataRetriever
           import android.net.Uri
-          import android.os.Bundle
+          import android.widget.HorizontalScrollView
+          import android.widget.ImageView
           import android.os.Handler
           import android.os.Looper
           import android.provider.OpenableColumns
+          import android.view.View
           import android.view.Gravity
           import android.widget.Button
           import android.widget.LinearLayout
@@ -4829,74 +5036,89 @@ jobs:
           import android.widget.TextView
           import android.widget.Toast
 
-          // Layar pemutar musik: daftar putar, kontrol, acak/ulang, timer tidur, dan volume.
-          class MusicActivity : Activity() {
+          // Panel pemutar musik di dalam jendela mengambang: daftar putar, kontrol, acak/ulang, timer tidur, dan volume.
+          class MusicPanel(
+              private val ctx: Context,
+              private val pickSongs: () -> Unit,
+              private val onClose: () -> Unit
+          ) {
 
-              private val ink = Color.parseColor("#3E2723")
-              private val paper = Color.parseColor("#F3E7CB")
-              private val tan = Color.parseColor("#E2CFA2")
+              private val bg = Color.parseColor("#0F0F0F")
+              private val chipBg = Color.parseColor("#272727")
+              private val grey = Color.parseColor("#AAAAAA")
+              private val red = Color.parseColor("#FF3D3D")
               private val ui = Handler(Looper.getMainLooper())
 
+              private class Info(val title: String, val artist: String, val art: Bitmap?)
+              private val cache = HashMap<String, Info>()
+              private val loading = HashSet<String>()
+              private val loader = java.util.concurrent.Executors.newSingleThreadExecutor()
+
+              private lateinit var artView: ImageView
               private lateinit var nowTv: TextView
+              private lateinit var artistTv: TextView
               private lateinit var timeTv: TextView
+              private lateinit var durTv: TextView
               private lateinit var seek: SeekBar
-              private lateinit var playBtn: Button
-              private lateinit var shuffleBtn: Button
-              private lateinit var repeatBtn: Button
-              private lateinit var sleepBtn: Button
+              private lateinit var playBtn: TextView
+              private lateinit var shuffleBtn: TextView
+              private lateinit var repeatBtn: TextView
+              private lateinit var sleepBtn: TextView
               private lateinit var listBox: LinearLayout
               private lateinit var volSeek: SeekBar
               private lateinit var am: AudioManager
               private var dragging = false
+              private var dirty = true
               private var shownCount = -1
               private var shownIndex = -2
 
-              private fun dp(v: Int) = (v * resources.displayMetrics.density).toInt()
+              private fun dp(v: Int) = (v * ctx.resources.displayMetrics.density).toInt()
 
-              private fun box(fill: Int, w: Int, r: Int) = GradientDrawable().apply {
+              private fun round(fill: Int, r: Int) = GradientDrawable().apply {
                   setColor(fill)
-                  setStroke(dp(w), ink)
                   cornerRadius = dp(r).toFloat()
               }
 
-              private fun btn(t: String, f: () -> Unit): Button {
-                  val b = Button(this)
-                  b.text = t
-                  b.typeface = Typeface.create(Typeface.SERIF, Typeface.BOLD)
-                  b.setTextColor(ink)
-                  b.stateListAnimator = null
-                  b.background = box(tan, 2, 3)
-                  b.setPadding(dp(8), dp(6), dp(8), dp(6))
-                  b.setOnClickListener { f() }
-                  return b
-              }
-
-              private fun label(t: String, size: Float): TextView {
-                  val v = TextView(this)
+              private fun label(t: String, size: Float, color: Int = Color.WHITE, bold: Boolean = false): TextView {
+                  val v = TextView(ctx)
                   v.text = t
                   v.textSize = size
-                  v.typeface = Typeface.create(Typeface.SERIF, Typeface.NORMAL)
-                  v.setTextColor(ink)
+                  v.setTextColor(color)
+                  if (bold) v.typeface = Typeface.DEFAULT_BOLD
                   return v
               }
 
-              private fun row(vararg views: android.view.View): LinearLayout {
-                  val r = LinearLayout(this)
-                  r.orientation = LinearLayout.HORIZONTAL
-                  r.gravity = Gravity.CENTER_VERTICAL
-                  for (v in views) {
-                      r.addView(v, LinearLayout.LayoutParams(0, -2, 1f).apply { setMargins(dp(2), dp(2), dp(2), dp(2)) })
-                  }
-                  return r
+              private fun oneLine(v: TextView) = v.apply {
+                  setSingleLine()
+                  ellipsize = android.text.TextUtils.TruncateAt.END
+              }
+
+              private fun icon(t: String, size: Float, f: () -> Unit) = label(t, size).apply {
+                  gravity = Gravity.CENTER
+                  minHeight = dp(48)
+                  setOnClickListener { f() }
+              }
+
+              private fun chip(t: String, f: () -> Unit) = label(t, 13f).apply {
+                  gravity = Gravity.CENTER
+                  background = round(chipBg, 18)
+                  setPadding(dp(12), dp(8), dp(12), dp(8))
+                  setOnClickListener { f() }
+              }
+
+              private fun tint(b: SeekBar) {
+                  b.progressTintList = ColorStateList.valueOf(Color.WHITE)
+                  b.thumbTintList = ColorStateList.valueOf(Color.WHITE)
+                  b.progressBackgroundTintList = ColorStateList.valueOf(grey)
               }
 
               private fun cmd(a: String, extra: (Intent) -> Unit = {}) {
-                  val i = Intent(this, MusicService::class.java).setAction(a)
+                  val i = Intent(ctx, MusicService::class.java).setAction(a)
                   extra(i)
                   try {
-                      startForegroundService(i)
+                      ctx.startForegroundService(i)
                   } catch (e: Exception) {
-                      Toast.makeText(this, "Gagal menjalankan pemutar", Toast.LENGTH_SHORT).show()
+                      Toast.makeText(ctx, "Gagal menjalankan pemutar", Toast.LENGTH_SHORT).show()
                   }
               }
 
@@ -4905,28 +5127,43 @@ jobs:
                   return (s / 60).toString() + ":" + (s % 60).toString().padStart(2, '0')
               }
 
-              override fun onCreate(savedInstanceState: Bundle?) {
-                  super.onCreate(savedInstanceState)
-                  volumeControlStream = AudioManager.STREAM_MUSIC
-                  am = getSystemService(Context.AUDIO_SERVICE) as AudioManager
-                  if (MusicState.uris.isEmpty()) MusicState.load(this)
+              val view: View = build()
 
-                  val root = LinearLayout(this)
+              private fun build(): View {
+                  am = ctx.getSystemService(Context.AUDIO_SERVICE) as AudioManager
+                  if (MusicState.uris.isEmpty()) MusicState.load(ctx)
+
+                  val root = LinearLayout(ctx)
                   root.orientation = LinearLayout.VERTICAL
-                  root.setBackgroundColor(paper)
-                  root.setPadding(dp(14), dp(14), dp(14), dp(10))
+                  root.setPadding(dp(14), dp(8), dp(14), dp(12))
                   root.filterTouchesWhenObscured = true
 
-                  root.addView(label("Pemutar Musik", 24f).apply { typeface = Typeface.create(Typeface.SERIF, Typeface.BOLD) })
+                  val top = LinearLayout(ctx)
+                  top.gravity = Gravity.CENTER_VERTICAL
+                  top.addView(label("Sedang diputar", 14f, grey, true), LinearLayout.LayoutParams(0, -2, 1f))
+                  top.addView(chip("\u2715 Tutup") { onClose() })
+                  root.addView(top)
 
-                  nowTv = label("Belum ada lagu", 16f)
-                  nowTv.setPadding(0, dp(10), 0, dp(4))
+                  artView = ImageView(ctx)
+                  artView.scaleType = ImageView.ScaleType.CENTER_CROP
+                  artView.background = round(chipBg, 10)
+                  artView.clipToOutline = true
+                  root.addView(artView, LinearLayout.LayoutParams(dp(160), dp(160)).apply {
+                      gravity = Gravity.CENTER_HORIZONTAL
+                      topMargin = dp(10)
+                      bottomMargin = dp(12)
+                  })
+
+                  nowTv = oneLine(label("Belum ada lagu", 18f, Color.WHITE, true))
+                  artistTv = oneLine(label("", 14f, grey))
                   root.addView(nowTv)
+                  root.addView(artistTv)
 
-                  seek = SeekBar(this)
+                  seek = SeekBar(ctx)
+                  tint(seek)
                   seek.setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
                       override fun onProgressChanged(s: SeekBar?, p: Int, fromUser: Boolean) {
-                          if (fromUser) timeTv.text = fmt(p) + " / " + fmt(MusicService.dur())
+                          if (fromUser) timeTv.text = fmt(p)
                       }
 
                       override fun onStartTrackingTouch(s: SeekBar?) {
@@ -4939,46 +5176,39 @@ jobs:
                           cmd(MusicService.A_SEEK) { it.putExtra("ms", p) }
                       }
                   })
-                  root.addView(seek)
-                  timeTv = label("0:00 / 0:00", 13f)
-                  timeTv.gravity = Gravity.END
-                  root.addView(timeTv)
+                  root.addView(seek, LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(8) })
+                  val times = LinearLayout(ctx)
+                  timeTv = label("0:00", 12f, grey)
+                  durTv = label("0:00", 12f, grey)
+                  times.addView(timeTv, LinearLayout.LayoutParams(0, -2, 1f))
+                  times.addView(durTv)
+                  root.addView(times)
 
-                  playBtn = btn("Putar") { cmd(MusicService.A_TOGGLE) }
-                  root.addView(
-                      row(
-                          btn("\u23EE") { cmd(MusicService.A_PREV) },
-                          playBtn,
-                          btn("\u23ED") { cmd(MusicService.A_NEXT) },
-                          btn("\u23F9") { cmd(MusicService.A_STOP) }
-                      )
-                  )
-
-                  shuffleBtn = btn("Acak: mati") {
+                  shuffleBtn = icon("\u21C4", 24f) {
                       MusicState.shuffle = !MusicState.shuffle
                       tick()
                   }
-                  repeatBtn = btn("Ulang: mati") {
+                  playBtn = icon("\u25B6", 26f) { cmd(MusicService.A_TOGGLE) }
+                  playBtn.setTextColor(bg)
+                  playBtn.background = GradientDrawable().apply {
+                      shape = GradientDrawable.OVAL
+                      setColor(Color.WHITE)
+                  }
+                  repeatBtn = icon("\u21BB", 24f) {
                       MusicState.repeat = (MusicState.repeat + 1) % 3
                       tick()
                   }
-                  sleepBtn = btn("Tidur: mati") {
-                      val steps = intArrayOf(0, 15, 30, 60, 90)
-                      var cur = 0
-                      if (MusicState.sleepAt > 0L) {
-                          val left = ((MusicState.sleepAt - System.currentTimeMillis()) / 60000L).toInt() + 1
-                          cur = steps.indexOfFirst { it >= left }.let { if (it < 0) steps.size - 1 else it }
-                      }
-                      val nx = steps[(cur + 1) % steps.size]
-                      cmd(MusicService.A_SLEEP) { it.putExtra("min", nx) }
-                      if (nx == 0) MusicState.sleepAt = 0L else MusicState.sleepAt = System.currentTimeMillis() + nx * 60000L
-                      tick()
-                  }
-                  root.addView(row(shuffleBtn, repeatBtn, sleepBtn))
+                  val ctl = LinearLayout(ctx)
+                  ctl.gravity = Gravity.CENTER_VERTICAL
+                  ctl.addView(shuffleBtn, LinearLayout.LayoutParams(0, -2, 1f))
+                  ctl.addView(icon("\u23EE\uFE0E", 28f) { cmd(MusicService.A_PREV) }, LinearLayout.LayoutParams(0, -2, 1f))
+                  ctl.addView(playBtn, LinearLayout.LayoutParams(dp(62), dp(62)))
+                  ctl.addView(icon("\u23ED\uFE0E", 28f) { cmd(MusicService.A_NEXT) }, LinearLayout.LayoutParams(0, -2, 1f))
+                  ctl.addView(repeatBtn, LinearLayout.LayoutParams(0, -2, 1f))
+                  root.addView(ctl)
 
-                  // Volume naik/turun
-                  root.addView(label("Volume", 14f).apply { setPadding(0, dp(8), 0, 0) })
-                  volSeek = SeekBar(this)
+                  volSeek = SeekBar(ctx)
+                  tint(volSeek)
                   volSeek.max = am.getStreamMaxVolume(AudioManager.STREAM_MUSIC)
                   volSeek.progress = am.getStreamVolume(AudioManager.STREAM_MUSIC)
                   volSeek.setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
@@ -4990,60 +5220,58 @@ jobs:
 
                       override fun onStopTrackingTouch(s: SeekBar?) {}
                   })
-                  val volDown = btn("\u2212") {
-                      am.adjustStreamVolume(AudioManager.STREAM_MUSIC, AudioManager.ADJUST_LOWER, 0)
-                      volSeek.progress = am.getStreamVolume(AudioManager.STREAM_MUSIC)
-                  }
-                  val volUp = btn("+") {
-                      am.adjustStreamVolume(AudioManager.STREAM_MUSIC, AudioManager.ADJUST_RAISE, 0)
-                      volSeek.progress = am.getStreamVolume(AudioManager.STREAM_MUSIC)
-                  }
-                  val vr = LinearLayout(this)
-                  vr.orientation = LinearLayout.HORIZONTAL
+                  val vr = LinearLayout(ctx)
                   vr.gravity = Gravity.CENTER_VERTICAL
-                  vr.addView(volDown, LinearLayout.LayoutParams(dp(52), -2))
+                  vr.addView(label("\uD83D\uDD09", 16f))
                   vr.addView(volSeek, LinearLayout.LayoutParams(0, -2, 1f))
-                  vr.addView(volUp, LinearLayout.LayoutParams(dp(52), -2))
+                  vr.addView(label("\uD83D\uDD0A", 16f))
                   root.addView(vr)
 
-                  root.addView(
-                      row(
-                          btn("Tambah lagu") { pick() },
-                          btn("Kosongkan daftar") {
-                              cmd(MusicService.A_STOP)
-                              MusicState.clear(this)
-                              shownCount = -1
-                              tick()
-                          }
-                      )
-                  )
-
-                  root.addView(label("Daftar putar (ketuk untuk memutar, tahan untuk menghapus)", 12f).apply { setPadding(0, dp(6), 0, dp(2)) })
-                  val sv = ScrollView(this)
-                  listBox = LinearLayout(this)
-                  listBox.orientation = LinearLayout.VERTICAL
-                  sv.addView(listBox)
-                  root.addView(sv, LinearLayout.LayoutParams(-1, 0, 1f))
-
-                  setContentView(root)
-              }
-
-              private fun pick() {
-                  val i = Intent(Intent.ACTION_OPEN_DOCUMENT)
-                      .addCategory(Intent.CATEGORY_OPENABLE)
-                      .setType("audio/*")
-                      .putExtra(Intent.EXTRA_ALLOW_MULTIPLE, true)
-                      .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_PERSISTABLE_URI_PERMISSION)
-                  try {
-                      startActivityForResult(i, 21)
-                  } catch (e: Exception) {
-                      Toast.makeText(this, "Tidak ada pemilih berkas", Toast.LENGTH_SHORT).show()
+                  sleepBtn = chip("Tidur") {
+                      val steps = intArrayOf(0, 15, 30, 60, 90)
+                      var cur = 0
+                      if (MusicState.sleepAt > 0L) {
+                          val left = ((MusicState.sleepAt - System.currentTimeMillis()) / 60000L).toInt() + 1
+                          cur = steps.indexOfFirst { it >= left }.let { if (it < 0) steps.size - 1 else it }
+                      }
+                      val nx = steps[(cur + 1) % steps.size]
+                      cmd(MusicService.A_SLEEP) { it.putExtra("min", nx) }
+                      if (nx == 0) MusicState.sleepAt = 0L else MusicState.sleepAt = System.currentTimeMillis() + nx * 60000L
+                      tick()
                   }
+                  val chips = LinearLayout(ctx)
+                  val items = listOf(
+                      sleepBtn,
+                      chip("+ Lagu") { pickSongs() },
+                      chip("Stop") { cmd(MusicService.A_STOP) },
+                      chip("Kosongkan") {
+                          cmd(MusicService.A_STOP)
+                          MusicState.clear(ctx)
+                          dirty = true
+                          tick()
+                      }
+                  )
+                  for (c in items) chips.addView(c, LinearLayout.LayoutParams(-2, -2).apply { marginEnd = dp(8) })
+                  val hs = HorizontalScrollView(ctx)
+                  hs.isHorizontalScrollBarEnabled = false
+                  hs.addView(chips)
+                  root.addView(hs, LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(8) })
+
+                  root.addView(label("Antrean", 15f, Color.WHITE, true).apply { setPadding(0, dp(14), 0, 0) })
+                  root.addView(label("Ketuk untuk memutar, tahan untuk menghapus", 11f, grey))
+                  listBox = LinearLayout(ctx)
+                  listBox.orientation = LinearLayout.VERTICAL
+                  root.addView(listBox)
+
+                  val sv = ScrollView(ctx)
+                  sv.setBackgroundColor(bg)
+                  sv.addView(root)
+                  return sv
               }
 
               private fun nameOf(u: Uri): String {
                   try {
-                      contentResolver.query(u, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use { c ->
+                      ctx.contentResolver.query(u, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use { c ->
                           if (c.moveToFirst()) return c.getString(0) ?: "lagu"
                       }
                   } catch (e: Exception) {
@@ -5053,43 +5281,90 @@ jobs:
 
               private fun addUri(u: Uri) {
                   try {
-                      contentResolver.takePersistableUriPermission(u, Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                      ctx.contentResolver.takePersistableUriPermission(u, Intent.FLAG_GRANT_READ_URI_PERMISSION)
                   } catch (e: Exception) {
                   }
-                  MusicState.add(this, u.toString(), nameOf(u))
+                  MusicState.add(ctx, u.toString(), nameOf(u))
               }
 
-              override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
-                  super.onActivityResult(requestCode, resultCode, data)
-                  if (requestCode != 21 || resultCode != RESULT_OK || data == null) return
-                  val cd = data.clipData
-                  if (cd != null) {
-                      for (i in 0 until cd.itemCount) addUri(cd.getItemAt(i).uri)
-                  } else {
-                      data.data?.let { addUri(it) }
-                  }
-                  shownCount = -1
+              fun addSongs(uris: Array<Uri>) {
+                  for (u in uris) addUri(u)
+                  dirty = true
                   tick()
+              }
+
+              // Judul, artis, dan sampul dibaca di latar belakang agar tampilan tidak macet
+              private fun info(i: Int): Info {
+                  val uri = MusicState.uris[i]
+                  val name = MusicState.names[i]
+                  cache[uri]?.let { return it }
+                  if (loading.add(uri)) {
+                      loader.execute {
+                          var title = name.substringBeforeLast('.')
+                          var artist = "Artis tidak diketahui"
+                          var art: Bitmap? = null
+                          val r = MediaMetadataRetriever()
+                          try {
+                              r.setDataSource(ctx, Uri.parse(uri))
+                              r.extractMetadata(MediaMetadataRetriever.METADATA_KEY_TITLE)?.takeIf { it.isNotBlank() }?.let { title = it }
+                              r.extractMetadata(MediaMetadataRetriever.METADATA_KEY_ARTIST)?.takeIf { it.isNotBlank() }?.let { artist = it }
+                              r.embeddedPicture?.let { b ->
+                                  val o = BitmapFactory.Options()
+                                  o.inJustDecodeBounds = true
+                                  BitmapFactory.decodeByteArray(b, 0, b.size, o)
+                                  o.inSampleSize = maxOf(1, maxOf(o.outWidth, o.outHeight) / 400)
+                                  o.inJustDecodeBounds = false
+                                  art = BitmapFactory.decodeByteArray(b, 0, b.size, o)
+                              }
+                          } catch (e: Exception) {
+                          } finally {
+                              try {
+                                  r.release()
+                              } catch (e: Exception) {
+                              }
+                          }
+                          val result = Info(title, artist, art)
+                          ui.post {
+                              cache[uri] = result
+                              dirty = true
+                          }
+                      }
+                  }
+                  return Info(name.substringBeforeLast('.'), "", null)
               }
 
               private fun rebuildList() {
                   listBox.removeAllViews()
                   if (MusicState.uris.isEmpty()) {
-                      listBox.addView(label("Daftar kosong. Ketuk \"Tambah lagu\".", 14f).apply { setPadding(dp(6), dp(10), dp(6), dp(10)) })
+                      listBox.addView(label("Antrean kosong. Ketuk \"+ Lagu\".", 14f, grey).apply { setPadding(0, dp(10), 0, dp(10)) })
                   }
                   for (i in MusicState.uris.indices) {
-                      val t = label((if (i == MusicState.index) "\u25B6  " else "") + MusicState.names[i], 15f)
-                      t.setPadding(dp(8), dp(10), dp(8), dp(10))
-                      if (i == MusicState.index) t.background = box(tan, 1, 3)
-                      t.setOnClickListener { cmd(MusicService.A_PLAY) { it.putExtra("i", i) } }
-                      t.setOnLongClickListener {
+                      val d = info(i)
+                      val on = i == MusicState.index
+                      val row = LinearLayout(ctx)
+                      row.gravity = Gravity.CENTER_VERTICAL
+                      row.setPadding(dp(4), dp(6), dp(4), dp(6))
+                      if (on) row.background = round(chipBg, 8)
+                      val thumb = ImageView(ctx)
+                      thumb.scaleType = ImageView.ScaleType.CENTER_CROP
+                      thumb.background = round(chipBg, 4)
+                      thumb.clipToOutline = true
+                      thumb.setImageBitmap(d.art)
+                      row.addView(thumb, LinearLayout.LayoutParams(dp(44), dp(44)))
+                      val texts = LinearLayout(ctx)
+                      texts.orientation = LinearLayout.VERTICAL
+                      texts.addView(oneLine(label(d.title, 14f, if (on) red else Color.WHITE)))
+                      texts.addView(oneLine(label(d.artist, 12f, grey)))
+                      row.addView(texts, LinearLayout.LayoutParams(0, -2, 1f).apply { marginStart = dp(10) })
+                      row.setOnClickListener { cmd(MusicService.A_PLAY) { it.putExtra("i", i) } }
+                      row.setOnLongClickListener {
                           if (i == MusicState.index) cmd(MusicService.A_STOP)
-                          MusicState.removeAt(this, i)
-                          shownCount = -1
+                          MusicState.removeAt(ctx, i)
+                          dirty = true
                           tick()
                           true
                       }
-                      listBox.addView(t)
+                      listBox.addView(row)
                   }
                   shownCount = MusicState.uris.size
                   shownIndex = MusicState.index
@@ -5103,46 +5378,55 @@ jobs:
               }
 
               private fun tick() {
-                  if (shownCount != MusicState.uris.size || shownIndex != MusicState.index) rebuildList()
-                  nowTv.text = if (MusicState.index in MusicState.names.indices) MusicState.names[MusicState.index] else "Belum ada lagu dipilih"
-                  playBtn.text = if (MusicState.playing) "Jeda" else "Putar"
-                  shuffleBtn.text = if (MusicState.shuffle) "Acak: nyala" else "Acak: mati"
-                  repeatBtn.text = when (MusicState.repeat) {
-                      1 -> "Ulang: semua"
-                      2 -> "Ulang: satu"
-                      else -> "Ulang: mati"
+                  if (dirty || shownCount != MusicState.uris.size || shownIndex != MusicState.index) {
+                      dirty = false
+                      rebuildList()
+                      val i = MusicState.index
+                      if (i in MusicState.uris.indices) {
+                          val d = info(i)
+                          nowTv.text = d.title
+                          artistTv.text = d.artist
+                          artView.setImageBitmap(d.art)
+                      } else {
+                          nowTv.text = "Belum ada lagu dipilih"
+                          artistTv.text = ""
+                          artView.setImageBitmap(null)
+                      }
                   }
-                  if (MusicState.sleepAt > 0L) {
-                      val left = ((MusicState.sleepAt - System.currentTimeMillis()) / 60000L).toInt() + 1
-                      sleepBtn.text = "Tidur: " + left + " mnt"
+                  playBtn.text = if (MusicState.playing) "\u275A\u275A" else "\u25B6\uFE0E"
+                  shuffleBtn.setTextColor(if (MusicState.shuffle) Color.WHITE else Color.parseColor("#606060"))
+                  repeatBtn.text = if (MusicState.repeat == 2) "\u21BB1" else "\u21BB"
+                  repeatBtn.setTextColor(if (MusicState.repeat != 0) Color.WHITE else Color.parseColor("#606060"))
+                  sleepBtn.text = if (MusicState.sleepAt > 0L) {
+                      "Tidur " + (((MusicState.sleepAt - System.currentTimeMillis()) / 60000L).toInt() + 1) + " mnt"
                   } else {
-                      sleepBtn.text = "Tidur: mati"
+                      "Tidur"
                   }
                   val d = MusicService.dur()
                   if (!dragging) {
                       seek.max = if (d > 0) d else 1
                       seek.progress = MusicService.pos()
-                      timeTv.text = fmt(MusicService.pos()) + " / " + fmt(d)
+                      timeTv.text = fmt(MusicService.pos())
                   }
+                  durTv.text = fmt(d)
                   volSeek.progress = am.getStreamVolume(AudioManager.STREAM_MUSIC)
               }
 
-              override fun onResume() {
-                  super.onResume()
+              fun start() {
+                  ui.removeCallbacks(ticker)
                   ui.post(ticker)
               }
 
-              override fun onPause() {
+              fun stop() {
                   ui.removeCallbacks(ticker)
-                  super.onPause()
+                  loader.shutdown()
               }
           }
           EOF_FILE_19
           mkdir -p app/src/main/java/com/example/floatweb
-          cat > app/src/main/java/com/example/floatweb/NotesActivity.kt <<'EOF_FILE_20'
+          cat > app/src/main/java/com/example/floatweb/NotesPanel.kt <<'EOF_FILE_20'
           package com.example.floatweb
 
-          import android.app.Activity
           import android.app.KeyguardManager
           import android.content.ClipData
           import android.content.ClipboardManager
@@ -5152,12 +5436,10 @@ jobs:
           import android.graphics.Color
           import android.graphics.Typeface
           import android.graphics.drawable.GradientDrawable
-          import android.os.Bundle
           import android.text.InputType
           import android.util.Patterns
           import android.view.Gravity
           import android.view.View
-          import android.view.WindowManager
           import android.widget.Button
           import android.widget.EditText
           import android.widget.LinearLayout
@@ -5169,7 +5451,14 @@ jobs:
 
           // Buku catatan terenkripsi (AES-256-GCM lewat Android Keystore).
           // Opsional dikunci dengan PIN / pola / sidik jari layar kunci perangkat, dan dilindungi dari tangkapan layar.
-          class NotesActivity : Activity() {
+          class NotesPanel(
+              private val ctx: Context,
+              private val attachInput: (EditText) -> Unit,
+              private val readClip: ((String) -> Unit) -> Unit,
+              private val openUrl: (String) -> Unit,
+              private val hideKeyboard: () -> Unit,
+              private val onClose: () -> Unit
+          ) {
 
               private val ink = Color.parseColor("#3E2723")
               private val paper = Color.parseColor("#F3E7CB")
@@ -5177,11 +5466,11 @@ jobs:
               private lateinit var prefs: SharedPreferences
               private lateinit var holder: LinearLayout
               private var notes = JSONArray()
-              private var unlocked = false
+              private var query = ""
               private var editing = -1
               private var persistNow: (() -> Unit)? = null
 
-              private fun dp(v: Int) = (v * resources.displayMetrics.density).toInt()
+              private fun dp(v: Int) = (v * ctx.resources.displayMetrics.density).toInt()
 
               private fun box(fill: Int, w: Int, r: Int) = GradientDrawable().apply {
                   setColor(fill)
@@ -5190,7 +5479,7 @@ jobs:
               }
 
               private fun btn(t: String, f: () -> Unit): Button {
-                  val b = Button(this)
+                  val b = Button(ctx)
                   b.text = t
                   b.typeface = Typeface.create(Typeface.SERIF, Typeface.BOLD)
                   b.setTextColor(ink)
@@ -5202,7 +5491,7 @@ jobs:
               }
 
               private fun label(t: String, size: Float, bold: Boolean): TextView {
-                  val v = TextView(this)
+                  val v = TextView(ctx)
                   v.text = t
                   v.textSize = size
                   v.typeface = Typeface.create(Typeface.SERIF, if (bold) Typeface.BOLD else Typeface.NORMAL)
@@ -5211,7 +5500,7 @@ jobs:
               }
 
               private fun row(vararg views: View): LinearLayout {
-                  val r = LinearLayout(this)
+                  val r = LinearLayout(ctx)
                   r.orientation = LinearLayout.HORIZONTAL
                   for (v in views) {
                       r.addView(v, LinearLayout.LayoutParams(0, -2, 1f).apply { setMargins(dp(2), dp(2), dp(2), dp(2)) })
@@ -5219,64 +5508,37 @@ jobs:
                   return r
               }
 
-              private fun toast(t: String) = Toast.makeText(this, t, Toast.LENGTH_SHORT).show()
+              private fun toast(t: String) = Toast.makeText(ctx, t, Toast.LENGTH_SHORT).show()
 
-              private fun lockOn(): Boolean = prefs.getBoolean("locknotes", true)
+              fun lockOn(): Boolean = prefs.getBoolean("locknotes", true)
 
-              override fun onCreate(savedInstanceState: Bundle?) {
-                  super.onCreate(savedInstanceState)
-                  window.setFlags(WindowManager.LayoutParams.FLAG_SECURE, WindowManager.LayoutParams.FLAG_SECURE)
-                  prefs = getSharedPreferences("web", Context.MODE_PRIVATE)
-                  val root = LinearLayout(this)
+              val view: View = build()
+
+              private fun build(): View {
+                  prefs = ctx.getSharedPreferences("web", Context.MODE_PRIVATE)
+                  val root = LinearLayout(ctx)
                   root.orientation = LinearLayout.VERTICAL
                   root.setBackgroundColor(paper)
-                  root.setPadding(dp(14), dp(14), dp(14), dp(10))
+                  root.setPadding(dp(10), dp(8), dp(10), dp(8))
                   root.filterTouchesWhenObscured = true
-                  holder = LinearLayout(this)
+                  holder = LinearLayout(ctx)
                   holder.orientation = LinearLayout.VERTICAL
                   root.addView(holder, LinearLayout.LayoutParams(-1, -1))
-                  setContentView(root)
-
-                  val km = getSystemService(Context.KEYGUARD_SERVICE) as KeyguardManager
-                  if (lockOn() && km.isDeviceSecure) {
-                      val i = km.createConfirmDeviceCredentialIntent("Buku Catatan", "Verifikasi untuk membuka catatan")
-                      if (i != null) {
-                          startActivityForResult(i, 77)
-                          return
-                      }
-                  }
-                  unlocked = true
                   load()
                   showList()
+                  return root
               }
 
-              override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
-                  super.onActivityResult(requestCode, resultCode, data)
-                  if (requestCode == 77) {
-                      if (resultCode == RESULT_OK) {
-                          unlocked = true
-                          load()
-                          showList()
-                      } else {
-                          finish()
-                      }
-                  }
-              }
-
-              override fun onStop() {
+              fun persist() {
                   persistNow?.invoke()
-                  if (unlocked && lockOn()) finish()
-                  super.onStop()
               }
 
-              @Suppress("OVERRIDE_DEPRECATION")
-              override fun onBackPressed() {
-                  if (editing >= 0) {
-                      persistNow?.invoke()
-                      showList()
-                  } else {
-                      super.onBackPressed()
-                  }
+              // Mengembalikan true bila tombol kembali dipakai untuk keluar dari editor
+              fun back(): Boolean {
+                  if (editing < 0) return false
+                  persist()
+                  showList()
+                  return true
               }
 
               private fun load() {
@@ -5289,15 +5551,6 @@ jobs:
 
               private fun save() {
                   Vault.put(prefs, "notes", notes.toString())
-              }
-
-              private fun clip(): String {
-                  val cm = getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
-                  return try {
-                      cm.primaryClip?.getItemAt(0)?.coerceToText(this)?.toString() ?: ""
-                  } catch (e: Exception) {
-                      ""
-                  }
               }
 
               private fun addNote(title: String, body: String) {
@@ -5322,30 +5575,50 @@ jobs:
               private fun showList() {
                   editing = -1
                   persistNow = null
+                  hideKeyboard()
                   holder.removeAllViews()
-                  holder.addView(label("Buku Catatan", 24f, true))
-                  holder.addView(label("Terenkripsi di perangkat", 12f, false))
-                  holder.addView(
+                  val top = LinearLayout(ctx)
+                  top.gravity = Gravity.CENTER_VERTICAL
+                  top.addView(label("Buku Catatan", 18f, true), LinearLayout.LayoutParams(0, -2, 1f))
+                  top.addView(btn("\u2715 Tutup") { onClose() })
+                  holder.addView(top)
+
+                  val search = EditText(ctx)
+                  search.hint = "Cari catatan"
+                  search.setSingleLine()
+                  search.textSize = 14f
+                  search.setText(query)
+                  search.setTextColor(ink)
+                  search.setHintTextColor(Color.parseColor("#8D6E63"))
+                  search.background = box(Color.parseColor("#FBF3DF"), 1, 3)
+                  search.setPadding(dp(10), dp(6), dp(10), dp(6))
+                  attachInput(search)
+                  holder.addView(search, LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(6) })
+
+                  val body = LinearLayout(ctx)
+                  body.orientation = LinearLayout.VERTICAL
+                  body.addView(
                       row(
                           btn("+ Catatan baru") {
                               addNote("", "")
                               showEditor(0)
                           },
                           btn("Tempel jadi catatan") {
-                              val t = clip()
-                              if (t.isBlank()) {
-                                  toast("Papan klip kosong")
-                              } else {
-                                  addNote("", t)
-                                  showEditor(0)
+                              readClip { t ->
+                                  if (t.isBlank()) {
+                                      toast("Papan klip kosong")
+                                  } else {
+                                      addNote("", t)
+                                      showEditor(0)
+                                  }
                               }
                           }
                       )
                   )
-                  holder.addView(
+                  body.addView(
                       row(
                           btn(if (lockOn()) "Kunci layar: nyala" else "Kunci layar: mati") {
-                              val km = getSystemService(Context.KEYGUARD_SERVICE) as KeyguardManager
+                              val km = ctx.getSystemService(Context.KEYGUARD_SERVICE) as KeyguardManager
                               if (!lockOn() && !km.isDeviceSecure) {
                                   toast("Atur PIN, pola, atau sidik jari di pengaturan perangkat dulu")
                               } else {
@@ -5355,19 +5628,34 @@ jobs:
                           }
                       )
                   )
-                  val sv = ScrollView(this)
-                  val lb = LinearLayout(this)
+                  val lb = LinearLayout(ctx)
                   lb.orientation = LinearLayout.VERTICAL
-                  sv.addView(lb)
-                  holder.addView(sv, LinearLayout.LayoutParams(-1, 0, 1f).apply { topMargin = dp(8) })
-                  if (notes.length() == 0) {
-                      lb.addView(label("Belum ada catatan.", 15f, false).apply { setPadding(dp(6), dp(10), dp(6), dp(10)) })
-                  }
+                  body.addView(lb)
+                  val sv = ScrollView(ctx)
+                  sv.addView(body)
+                  holder.addView(sv, LinearLayout.LayoutParams(-1, 0, 1f).apply { topMargin = dp(4) })
+                  search.addTextChangedListener(object : android.text.TextWatcher {
+                      override fun beforeTextChanged(s: CharSequence?, st: Int, c: Int, a: Int) {}
+                      override fun onTextChanged(s: CharSequence?, st: Int, b: Int, c: Int) {}
+                      override fun afterTextChanged(s: android.text.Editable?) {
+                          query = s?.toString() ?: ""
+                          fillList(lb)
+                      }
+                  })
+                  fillList(lb)
+              }
+
+              private fun fillList(lb: LinearLayout) {
+                  lb.removeAllViews()
+                  val q = query.trim()
+                  var found = 0
                   for (i in 0 until notes.length()) {
                       val o = notes.getJSONObject(i)
+                      if (q.isNotEmpty() && !(o.optString("t", "") + "\n" + o.optString("b", "")).contains(q, true)) continue
+                      found++
                       val t = label(titleOf(o), 16f, true)
                       val p = label(o.optString("b", "").replace("\n", " ").take(80), 13f, false)
-                      val c = LinearLayout(this)
+                      val c = LinearLayout(ctx)
                       c.orientation = LinearLayout.VERTICAL
                       c.background = box(Color.parseColor("#FBF3DF"), 1, 3)
                       c.setPadding(dp(10), dp(8), dp(10), dp(8))
@@ -5375,6 +5663,10 @@ jobs:
                       c.addView(p)
                       c.setOnClickListener { showEditor(i) }
                       lb.addView(c, LinearLayout.LayoutParams(-1, -2).apply { setMargins(0, dp(3), 0, dp(3)) })
+                  }
+                  if (found == 0) {
+                      val msg = if (q.isEmpty()) "Belum ada catatan." else "Tidak ditemukan."
+                      lb.addView(label(msg, 15f, false).apply { setPadding(dp(6), dp(10), dp(6), dp(10)) })
                   }
               }
 
@@ -5386,20 +5678,16 @@ jobs:
                   }
                   var u = m.group() ?: return
                   if (!u.startsWith("http://") && !u.startsWith("https://")) u = "https://" + u
-                  try {
-                      startForegroundService(Intent(this, FloatService::class.java).putExtra("url", u))
-                      finish()
-                  } catch (e: Exception) {
-                      toast("Gagal membuka tautan")
-                  }
+                  openUrl(u)
               }
 
               private fun showEditor(idx: Int) {
                   editing = idx
+                  hideKeyboard()
                   val o = notes.getJSONObject(idx)
                   holder.removeAllViews()
 
-                  val titleEt = EditText(this)
+                  val titleEt = EditText(ctx)
                   titleEt.hint = "Judul"
                   titleEt.setText(o.optString("t", ""))
                   titleEt.setTextColor(ink)
@@ -5409,7 +5697,7 @@ jobs:
                   titleEt.setPadding(dp(10), dp(8), dp(10), dp(8))
                   titleEt.inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_CAP_SENTENCES
 
-                  val bodyEt = EditText(this)
+                  val bodyEt = EditText(ctx)
                   bodyEt.hint = "Isi catatan"
                   bodyEt.setText(o.optString("b", ""))
                   bodyEt.setTextColor(ink)
@@ -5420,6 +5708,9 @@ jobs:
                   bodyEt.gravity = Gravity.TOP or Gravity.START
                   bodyEt.inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_MULTI_LINE or InputType.TYPE_TEXT_FLAG_CAP_SENTENCES
 
+                  attachInput(titleEt)
+                  attachInput(bodyEt)
+
                   persistNow = {
                       o.put("t", titleEt.text.toString())
                       o.put("b", bodyEt.text.toString())
@@ -5428,7 +5719,6 @@ jobs:
                   }
 
                   holder.addView(titleEt, LinearLayout.LayoutParams(-1, -2))
-                  holder.addView(bodyEt, LinearLayout.LayoutParams(-1, 0, 1f).apply { topMargin = dp(6) })
                   holder.addView(
                       row(
                           btn("Simpan") {
@@ -5437,17 +5727,18 @@ jobs:
                               showList()
                           },
                           btn("Tempel") {
-                              val t = clip()
-                              if (t.isBlank()) {
-                                  toast("Papan klip kosong")
-                              } else {
-                                  val cur = bodyEt.text.toString()
-                                  bodyEt.setText(if (cur.isEmpty()) t else cur + "\n" + t)
-                                  bodyEt.setSelection(bodyEt.text.length)
+                              readClip { t ->
+                                  if (t.isBlank()) {
+                                      toast("Papan klip kosong")
+                                  } else {
+                                      val cur = bodyEt.text.toString()
+                                      bodyEt.setText(if (cur.isEmpty()) t else cur + "\n" + t)
+                                      bodyEt.setSelection(bodyEt.text.length)
+                                  }
                               }
                           },
                           btn("Salin") {
-                              val cm = getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+                              val cm = ctx.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
                               cm.setPrimaryClip(ClipData.newPlainText("catatan", bodyEt.text.toString()))
                               toast("Isi catatan disalin")
                           }
@@ -5471,6 +5762,7 @@ jobs:
                           }
                       )
                   )
+                  holder.addView(bodyEt, LinearLayout.LayoutParams(-1, 0, 1f).apply { topMargin = dp(6) })
               }
           }
           EOF_FILE_20
