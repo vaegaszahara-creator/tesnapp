@@ -10,7 +10,13 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - name: Ekstrak kode
-        run: unzip -q -o Sources.zip
+        run: |
+          Z=$(find . -iname '*.zip' | head -1)
+          echo "Ketemu: $Z"
+          unzip -q -o "$Z" -d _src
+          D=$(dirname "$(find _src -name settings.gradle.kts | head -1)")
+          cp -a "$D"/. .
+          ls
       - uses: actions/setup-java@v4
         with:
           distribution: temurin
