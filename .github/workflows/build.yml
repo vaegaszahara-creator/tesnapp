@@ -10,7 +10,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - name: Ekstrak kode
-        run: unzip -q -o sources.zip
+        run: unzip -q -o Sources.zip
       - uses: actions/setup-java@v4
         with:
           distribution: temurin
